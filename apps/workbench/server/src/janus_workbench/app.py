@@ -10,7 +10,7 @@ import tempfile
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi import Path as PathParam
@@ -22,17 +22,19 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 import janus_pdf
-from janus_pdf import Box, Inspection, Line, SpecError, Table, TableCell
+from janus_pdf import Box, Inspection, Line, Pick, SpecError, Table, TableCell
 from janus_pdf.document.render import RENDERER
-from janus_pdf.output import plain
-from janus_workbench import work
+from janus_workbench import runs, work
+from janus_workbench.fields import FieldOut, fields_of, is_cell
 from janus_workbench.jobs import JobFailed, Jobs
 from janus_workbench.reading import Reader
+from janus_workbench.runs import CompareOut, Runner
 from janus_workbench.settings import Settings
 from janus_workbench.store import (
     HASH_PATTERN,
     SPEC_NAME_PATTERN,
     DocumentRow,
+    RunRow,
     SpecRow,
     Store,
     Unknown,
@@ -49,6 +51,9 @@ SAFE_HEADERS = {
 
 DocumentId = Annotated[str, PathParam(pattern=HASH_PATTERN, description="SHA-256 of the PDF")]
 SpecName = Annotated[str, PathParam(pattern=SPEC_NAME_PATTERN)]
+RunId = Annotated[str, PathParam(pattern=HASH_PATTERN, description="the run's hash")]
+Hash = Annotated[str, Field(pattern=HASH_PATTERN)]
+Point = Annotated[float, Field(allow_inf_nan=False)]
 PageNumber = Annotated[int, PathParam(ge=1)]
 
 
@@ -67,26 +72,6 @@ class PageLayout(BaseModel):
     cells: list[TableCell]
 
 
-class CandidateOut(BaseModel):
-    page: int
-    printed: str
-    boxes: list[Box]
-
-
-class FieldOut(BaseModel):
-    """One field's outcome. A record's cells follow it as `lines/0/qty` and so on."""
-
-    path: str
-    status: Literal["extracted", "missing", "ambiguous", "incomplete", "invalid", "unconfirmed"]
-    value: Any = None
-    printed: str | None = None
-    message: str = ""
-    suggestions: list[str] = []
-    page: int | None = None
-    boxes: list[Box] = []
-    candidates: list[CandidateOut] = []
-
-
 class SpecProblem(BaseModel):
     message: str
     line: int | None = None  # from 1; None when the error belongs to no one line
@@ -103,6 +88,36 @@ class ExtractOut(BaseModel):
     fields: list[FieldOut] = []
 
 
+class PickIn(BaseModel):
+    """A box on a page: of a word, a line or a cell, or one a person drew."""
+
+    page: int = Field(ge=1)
+    box: tuple[Point, Point, Point, Point] = Field(description="x0, y0, x1, y1 in points")
+
+
+class RunIn(BaseModel):
+    spec: str = Field(max_length=200_000, description="the spec's YAML text")
+    name: str = Field(default="", max_length=80, description="what the spec is called")
+    documents: list[Hash] = Field(min_length=1, max_length=1000)
+
+
+class RunStarted(BaseModel):
+    """Either the spec did not load (`problem`) or the run is queued."""
+
+    problem: SpecProblem | None = None
+    run: RunRow | None = None
+
+
+class RunOut(BaseModel):
+    """A run with what it read: the spec's text, the spec's fields in order, and each
+    document's fields with their cells, by the document's hash."""
+
+    run: RunRow
+    spec_text: str
+    fields: list[str]
+    results: dict[str, list[FieldOut]]
+
+
 class SpecIn(BaseModel):
     text: str = Field(max_length=200_000)
 
@@ -110,10 +125,6 @@ class SpecIn(BaseModel):
 class SpecOut(BaseModel):
     name: str
     text: str
-
-
-def _boxes(anchors: Any) -> list[Box]:
-    return [box for anchor in anchors for box in anchor.boxes]
 
 
 def shown_name(name: str) -> str:
@@ -187,19 +198,23 @@ def api(settings: Settings, *, static: Path | None = STATIC, start: bool = True)
     `start=False` builds it without touching the disk, for `openapi`."""
     store: Store
     reader: Reader
+    runner: Runner
     jobs = Jobs()
     rendering = threading.BoundedSemaphore(4)
     by_page: dict[str, dict[int, PageLayout]] = {}
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        nonlocal store, reader
+        nonlocal store, reader, runner
         store = Store(settings.data_dir)
         reader = Reader(store, jobs, settings)
+        runner = Runner(store)
         reader.start()
+        runner.start()
         try:
             yield
         finally:
+            runner.close()
             reader.close()
 
     app = FastAPI(
@@ -370,26 +385,80 @@ def api(settings: Settings, *, static: Path | None = STATIC, start: bool = True)
             spec = janus_pdf.load_spec(body.spec + "\n")
         except SpecError as error:
             return ExtractOut(problem=SpecProblem(message=str(error), line=error.line))
-        extraction = janus_pdf.extract(layer, spec)
-        return ExtractOut(
-            fields=[
-                FieldOut(
-                    path=r.path,
-                    status=r.status,
-                    value=plain(r.value),
-                    printed=r.printed,
-                    message=r.message,
-                    suggestions=list(r.suggestions),
-                    page=r.page,
-                    boxes=_boxes(r.anchors),
-                    candidates=[
-                        CandidateOut(page=c.page, printed=c.printed, boxes=_boxes(c.anchors))
-                        for c in r.candidates
-                    ],
-                )
-                for r in extraction.fields
-            ]
+        return ExtractOut(fields=fields_of(janus_pdf.extract(layer, spec)))
+
+    @app.post("/api/documents/{document}/pick")
+    def pick_document(document: DocumentId, body: PickIn) -> Pick:
+        """What the document prints inside a box, and each locator that finds exactly it again.
+        Every locator offered was run against the document first."""
+        layer = store.layer(ready(document).id)
+        if body.page > len(layer.pages):
+            raise HTTPException(404, "no such page")
+        return janus_pdf.pick(layer, body.page, body.box)
+
+    # --- Runs ------------------------------------------------------------------------------------
+
+    @app.get("/api/runs")
+    def list_runs() -> list[RunRow]:
+        """Every run, the last one started first. The client polls this while one is going."""
+        return store.runs()
+
+    @app.post("/api/runs")
+    def start_run(body: RunIn) -> RunStarted:
+        """Queue a run of the spec over the documents. A spec that does not load starts none."""
+        try:
+            janus_pdf.load_spec(body.spec + "\n")  # text, never a file name; see above
+        except SpecError as error:
+            return RunStarted(problem=SpecProblem(message=str(error), line=error.line))
+        documents = [ready(document) for document in dict.fromkeys(body.documents)]
+        run = store.add_run(body.spec, body.name.strip(), documents)
+        runner.wake()
+        return RunStarted(run=run)
+
+    @app.get("/api/runs/{run}")
+    def get_run(run: RunId) -> RunOut:
+        row = store.run(run)
+        results = {d.id: runs.results(store, run, d.id) for d in row.documents}
+        fields = dict.fromkeys(
+            f.path for read in results.values() for f in read if not is_cell(f.path)
         )
+        return RunOut(
+            run=row, spec_text=store.text_of_spec(row.spec), fields=list(fields), results=results
+        )
+
+    @app.post("/api/runs/{run}/stop")
+    def stop_run(run: RunId) -> RunRow:
+        """Stop the run after the document it is reading. What it has read stays."""
+        return runner.stop(run)
+
+    @app.delete("/api/runs/{run}", status_code=204)
+    def delete_run(run: RunId) -> None:
+        """Remove the run and what it read. A run in progress is stopped first."""
+        runner.remove(run)
+
+    @app.get(
+        "/api/runs/{run}/export",
+        response_class=Response,
+        responses={200: {"content": {"text/csv": {}, "application/json": {}}}},
+    )
+    def export_run(run: RunId, format: Literal["csv", "json"] = "csv") -> Response:
+        """The run as a file: one CSV row for each value, or JSON with the spec's text. Both
+        give the document, the layer, the page and the boxes of every value."""
+        if format == "json":
+            data, kind = runs.export_json(store, run), "application/json"
+        else:
+            data, kind = runs.export_csv(store, run), "text/csv; charset=utf-8"
+        name = f"janus-run-{run[:12]}.{format}"
+        return Response(
+            data,
+            media_type=kind,
+            headers={"Content-Disposition": f'attachment; filename="{name}"'},
+        )
+
+    @app.get("/api/compare/{a}/{b}")
+    def compare_runs(a: RunId, b: RunId) -> CompareOut:
+        """Two runs side by side, on the documents both read and the fields both have."""
+        return runs.compare(store, a, b)
 
     # --- Specs -----------------------------------------------------------------------------------
 
