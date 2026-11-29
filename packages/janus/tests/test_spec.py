@@ -274,6 +274,9 @@ def test_broken_yaml_names_a_line_that_the_text_has(text, line):
         load_spec(text)
     assert caught.value.line == line
     assert line <= len(text.rstrip().split("\n"))
+    # The column is in that line, or one past its end.
+    column = caught.value.column
+    assert column is not None and 1 <= column <= len(text.rstrip().split("\n")[line - 1]) + 1
     # The message is one line and gives no line number of its own.
     assert "\n" not in str(caught.value) and "line " not in str(caught.value)
 

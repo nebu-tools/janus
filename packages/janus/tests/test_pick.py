@@ -1,8 +1,10 @@
 """Picking from the page: the text inside a box and the locators that find exactly it."""
 
+import importlib
 from pathlib import Path
 
 import pytest
+import yaml
 
 import janus_pdf
 from janus_pdf import Layer, load_spec, pick
@@ -199,3 +201,74 @@ def test_every_offer_for_every_word_line_and_cell_reads_exactly_what_was_picked(
             assert load_spec({"fields": {"picked": offer.field}}).hash == spec.hash
             offers += 1
     assert offers > len(things) / 2
+
+
+# --- What a pick costs ---------------------------------------------------------------------------
+
+
+def dense() -> Layer:
+    """One page of 400 short words in 20 rows of 20, with no rules."""
+    import pymupdf
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=1000, height=500)
+    for y in range(20):
+        for x in range(20):
+            page.insert_text((x * 49 + 1, y * 19 + 12), f"w{y * 20 + x}", fontsize=7)
+    data = doc.tobytes()
+    doc.close()
+    return janus_pdf.read(data)
+
+
+def test_a_pick_on_a_dense_page_builds_no_result_for_the_cells_under_its_row(monkeypatch):
+    extract = importlib.import_module("janus_pdf.extract")
+    layer = dense()
+    anchors, located = [], []
+    make_anchor, locate_records = extract.make_anchor, extract.locate_records
+
+    def counting_anchor(layer, span):
+        anchors.append(span)
+        return make_anchor(layer, span)
+
+    def counting_records(view, loc):
+        located.append(loc)
+        return locate_records(view, loc)
+
+    monkeypatch.setattr(extract, "make_anchor", counting_anchor)
+    monkeypatch.setattr(extract, "locate_records", counting_records)
+    b = layer.words[0].box
+    found = pick(layer, 1, (b.x0, b.y0, b.x1, b.y1))
+    assert found.text == "w0" and said(found)[-1].startswith("{ region:")
+    # The row is a header of 20 columns over 19 rows. Its 380 cells are checked, not built.
+    assert [r.what for r in found.related] == ["the header row of the printed row on page 1"]
+    assert len(located) == 1 and len(anchors) < 20
+    # Another word of the same row asks for the same table. It is not read a second time.
+    b = layer.words[5].box
+    again = pick(layer, 1, (b.x0, b.y0, b.x1, b.y1))
+    assert [r.what for r in again.related] == ["the header row of the printed row on page 1"]
+    assert len(located) == 1
+
+
+@pytest.mark.parametrize("example", ["invoice", "purchase-order", "parts-list"])
+def test_the_check_a_pick_runs_decides_as_extract_does(example):
+    from janus_pdf.extract import extract, extracted_from
+
+    layer = janus_pdf.read(EXAMPLES / example / "document.pdf")
+    spec = load_spec(EXAMPLES / example / "spec.yaml")
+    raw = yaml.safe_load((EXAMPLES / example / "spec.yaml").read_text())
+    bodies = dict(raw["fields"])
+    # Each field of the example alone, and each records field with a column no cell reads as.
+    for body in list(bodies.values()):
+        if isinstance(body, dict) and "records" in body:
+            key = next(iter(body["records"]["header"]))
+            bodies[f"broken-{len(bodies)}"] = {**body, "columns": {key: "date"}}
+    assert any(isinstance(f.locator, janus_pdf.spec.Records) for f in spec.fields)
+    for body in bodies.values():
+        if not isinstance(body, dict) or not set(body) & {"label", "cell", "records", "section"}:
+            continue  # a group of fields
+        one = load_spec({"fields": {"picked": body}})
+        full = extract(layer, one).fields[0]
+        quick = extracted_from(layer, one)
+        assert (quick is not None) == (full.status == "extracted"), body
+        if quick is not None:
+            assert quick == full.anchors

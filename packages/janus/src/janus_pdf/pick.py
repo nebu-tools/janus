@@ -22,7 +22,7 @@ import yaml
 from janus_pdf._index import View, index_of
 from janus_pdf._locate import _parent
 from janus_pdf.document import Box, Layer, TableCell, Word, make_anchor
-from janus_pdf.extract import extract
+from janus_pdf.extract import extracted_from
 from janus_pdf.spec import SpecError, load, value_type
 from janus_pdf.values import ParseError, clean, parse
 
@@ -128,6 +128,23 @@ def _key(text: str, taken: set[str]) -> str:
     return key
 
 
+# What each candidate read on the most recent layer, by the spec text it was run as. A layer is
+# immutable, so a candidate reads the same words whenever it is run: the next pick on the page
+# does not run it again. The pair is replaced in one assignment, as the index of a layer is.
+_RAN_KEPT = 2000
+_RAN: tuple[Layer, dict[str, Words | None]] | None = None
+
+
+def _ran_on(layer: Layer) -> dict[str, Words | None]:
+    global _RAN
+    last = _RAN
+    if last is not None and last[0] is layer:
+        return last[1]
+    ran: dict[str, Words | None] = {}
+    _RAN = (layer, ran)
+    return ran
+
+
 class _Picker:
     """One pick: the words wanted, and every candidate locator run against them."""
 
@@ -139,7 +156,7 @@ class _Picker:
         self.want: Words = frozenset(w.start for w in words)
         self.offers: list[Offer] = []
         self.related: dict[Words, Related] = {}
-        self._ran: dict[str, Words | None] = {}
+        self._ran = _ran_on(layer)
 
     # --- Running a candidate ---------------------------------------------------------------------
 
@@ -147,6 +164,8 @@ class _Picker:
         """The words the field `body` is extracted from, or None when it is not extracted."""
         text = f"fields:\n  picked: {flow(body)}\n"
         if text not in self._ran:
+            if len(self._ran) >= _RAN_KEPT:
+                self._ran.clear()
             self._ran[text] = self._run(text)
         return self._ran[text]
 
@@ -155,11 +174,11 @@ class _Picker:
             spec = load(text)
         except SpecError:
             return None
-        result = extract(self.layer, spec).fields[0]
-        if result.status != "extracted":
+        anchors = extracted_from(self.layer, spec)
+        if anchors is None:
             return None
         between = self.view.index.words_between
-        return frozenset(w.start for a in result.anchors for w in between(a.start, a.end))
+        return frozenset(w.start for a in anchors for w in between(a.start, a.end))
 
     def variants(self, body: dict[str, Any], says: str) -> Iterator[tuple[dict[str, Any], str]]:
         """`body` as it is, and kept to the page picked on when the document has more pages."""

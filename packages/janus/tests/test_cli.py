@@ -74,7 +74,34 @@ def test_inspect_shows_headings_tables_and_where_a_phrase_is(capsys):
 def _fails_plainly(capsys, argv, code, says):
     assert main(argv) == code
     err = capsys.readouterr().err
-    assert err.startswith("janus: ") and "Traceback" not in err and says in err, err
+    assert "Traceback" not in err and says in err and err.count("\n") == 1, err
+
+
+@pytest.mark.parametrize(
+    ("text", "place", "says"),
+    [
+        ("[bad: }\n", "1:7", "expected the node content"),  # the first line
+        ("fields:\n  x: {label: [oops}\n", "2:19", "expected ',' or ']'"),  # the last line
+        ("fields:\n  x: {label: [oops\n\n\n", "2:19", "the end of the text"),  # end of input
+        ("fields:\n  x: {label: [oops", "2:19", "the end of the text"),  # no line break at all
+        ("fields:\n\tx: {label: A}\n", "2:1", "cannot start any token"),
+        ("fields:\n  x: {label: X, colum: Y}\n", "2:17", "x: unknown key colum"),
+        ("fields:\n  x:\n    label: X\n    type: nothing\n", "4:5", "unknown type"),
+    ],
+)
+def test_a_spec_error_is_printed_with_file_line_and_column(tmp_path, capsys, text, place, says):
+    spec = tmp_path / "spec.yaml"
+    spec.write_text(text)
+    assert main(["extract", str(spec), str(INVOICE)]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith(f"{spec}:{place}: ") and says in err and err.count("\n") == 1, err
+
+
+def test_a_spec_error_without_a_place_names_no_line(tmp_path, capsys):
+    spec = tmp_path / "spec.yaml"
+    spec.write_text("name: x\n")
+    assert main(["extract", str(spec), str(INVOICE)]) == 2
+    assert capsys.readouterr().err == "janus: the spec needs fields\n"
 
 
 def test_a_bad_spec_or_pdf_is_reported_on_one_line_and_exits_2(tmp_path, capsys):

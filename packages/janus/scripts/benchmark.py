@@ -15,7 +15,7 @@ from dataclasses import dataclass
 
 import pymupdf
 
-from janus_pdf import PdfiumParser, PyMuPDFParser, extract, load_spec, read
+from janus_pdf import PdfiumParser, PyMuPDFParser, extract, load_spec, pick, read
 from janus_pdf._index import Index, index_of
 
 WIDTH, HEIGHT, MARGIN = 595.0, 842.0, 56.0
@@ -54,6 +54,18 @@ def document(pages: int) -> bytes:
             page.draw_line((x, y), (x, bottom), width=0.6)
         page.insert_text((MARGIN, 812), f"Page {n} of {pages}", fontname="helv", fontsize=7.5)
     data = doc.tobytes(garbage=4, deflate=True, no_new_id=True)
+    doc.close()
+    return data
+
+
+def dense() -> bytes:
+    """One page of 1,000 short words in 50 rows of 20, with no rules."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=1000, height=1000)
+    for y in range(50):
+        for x in range(20):
+            page.insert_text((x * 49 + 1, y * 19 + 12), f"w{y * 20 + x}", fontsize=7)
+    data = doc.tobytes()
     doc.close()
     return data
 
@@ -97,7 +109,22 @@ def _time[T](run: Callable[[], T]) -> tuple[float, T]:
 
 
 def measure(pages: int = 100) -> list[Timing]:
-    """Time reading, indexing and extraction on a generated document of `pages` pages."""
+    """Time reading, indexing and extraction on a generated document of `pages` pages, and a
+    pick on a generated page of 1,000 words."""
+    # The picks are timed first, while the process holds no large document: a collection of
+    # the 100-page layers would be counted as a pick's time.
+    page = read(dense(), PyMuPDFParser())
+    index_of(page)
+
+    def picked(word) -> float:
+        b = word.box
+        return _time(lambda: pick(page, 1, (b.x0, b.y0, b.x1, b.y1)))[0]
+
+    # The first pick on a page also works out the page's printed rows, once for the layer.
+    picks = [Timing("Pick a word, 1,000 words, first on the page", picked(page.words[0]), 0.2)]
+    # After it, the first word of a row is the slowest: nothing was run for its row before.
+    slowest = max(picked(word) for word in page.words[20::20])
+    picks.append(Timing("Pick a word, 1,000 words, slowest later", slowest, 0.1))
     pdf, small = document(pages), document(10)
     first, later = (load_spec(s) for s in SPECS)
     seconds, layer = _time(lambda: read(pdf, PyMuPDFParser()))
@@ -116,7 +143,7 @@ def measure(pages: int = 100) -> list[Timing]:
     small_layer = read(small, PyMuPDFParser())
     seconds, _ = _time(lambda: extract(small_layer, first))
     out.append(Timing("Extract one spec, 10 pages, index included", seconds, 0.2))
-    return out
+    return [*out, *picks]
 
 
 def main() -> None:

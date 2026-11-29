@@ -7,7 +7,8 @@
 `extract` exits 0 when every field was extracted and 1 otherwise; `compare` exits 0 when every
 check matched and 1 otherwise; both exit 2 on bad input (a spec that does not load, a file
 that is not a PDF, reference or rules that do not parse) and 3 on a fault in janus itself. Either
-way the error is printed on one line, never as a traceback.
+way the error is printed on one line, never as a traceback. A spec error that has a place is
+printed the way a compiler prints one: `spec.yaml:12:3: message`.
 """
 
 import argparse
@@ -23,7 +24,7 @@ from janus_pdf.document import Layer, PdfiumParser, PyMuPDFParser, read
 from janus_pdf.extract import extract
 from janus_pdf.inspect import inspect
 from janus_pdf.output import checks_text, extraction_text, inspection_text, to_json
-from janus_pdf.spec import load
+from janus_pdf.spec import SpecError, load
 
 ENGINES = {"pymupdf": PyMuPDFParser, "pdfium": PdfiumParser}
 
@@ -82,6 +83,10 @@ def main(argv: list[str] | None = None) -> int:
         checks = compare(extraction, _data(args.reference), rules)
         print(to_json(checks) if args.json else checks_text(checks))
         return 0 if all(c.status == "match" for c in checks) else 1
+    except SpecError as exc:
+        where = "janus" if exc.line is None else f"{args.spec}:{exc.line}:{exc.column}"
+        print(f"{where}: {exc}", file=sys.stderr)
+        return 2
     except (OSError, ValueError) as exc:
         print(f"janus: {exc}", file=sys.stderr)
         return 2

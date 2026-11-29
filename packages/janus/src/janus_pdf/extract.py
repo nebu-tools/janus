@@ -26,6 +26,7 @@ from typing import Any, Literal, Protocol
 from janus_pdf._index import View, index_of
 from janus_pdf._locate import Found, Place, Rows, locate, locate_records
 from janus_pdf.document import Anchor, Layer, make_anchor, quote_spans
+from janus_pdf.document.anchors import has_boxes
 from janus_pdf.spec import Field, Records, Spec
 from janus_pdf.values import ParseError, ValueType, clean, parse
 
@@ -183,7 +184,20 @@ def _pages(pages: tuple[int, ...]) -> str:
     return f"page {pages[0]}" if len(pages) == 1 else f"pages {', '.join(map(str, pages))}"
 
 
-def _records(view: View, f: Field, loc: Records) -> list[FieldResult]:
+def _meets(view: View, vt: ValueType, place: Place) -> bool:
+    """Whether the one place a locator found meets the extracted rule. It decides as `_read`
+    does and builds no result."""
+    try:
+        parse(_printed(view, place), vt)
+    except ParseError:
+        return False
+    return all(has_boxes(view.layer, s.start, s.end) for s in place)
+
+
+def _records(view: View, f: Field, loc: Records, cells: bool = True) -> list[FieldResult]:
+    """The records field and each of its cells. Without `cells`, only the field: its cells are
+    checked against the extracted rule and no result is built for them, and its value is left
+    out."""
     rows = locate_records(view, loc)
     if rows is None:
         headers = ", ".join(h for _, h in loc.header)
@@ -202,6 +216,15 @@ def _records(view: View, f: Field, loc: Records) -> list[FieldResult]:
         message = "; ".join(["the header is printed, but no rows follow it", *rows.notes])
         return [FieldResult(f.path, "missing", None, printed, anchors, rows.method, message)]
     types = dict(f.columns)
+    if not cells:
+        meets = all(
+            _meets(view, types[key], place)
+            for row in rows.rows
+            for key, _ in loc.header
+            if (place := row.cells.get(key))
+        )
+        status = "extracted" if meets else "invalid"
+        return [FieldResult(f.path, status, None, printed, anchors, rows.method, found)]
     results: list[FieldResult] = []
     records: list[dict[str, Any]] = []
     failed: list[tuple[FieldResult, str]] = []
@@ -288,6 +311,23 @@ def _confirm(
     message = "; ".join([message, *parsed.notes, *([proposal.note] if proposal.note else [])])
     return FieldResult(f.path, "extracted", parsed.value, clean(anchor.quote.exact), (anchor,),
                        method, message, type=f.type)  # fmt: skip
+
+
+def extracted_from(layer: Layer, spec: Spec) -> tuple[Anchor, ...] | None:
+    """The anchors of the first field of `spec` when `extract` gives that field as extracted,
+    and None when it does not.
+
+    It decides as `extract` does. For a records field it checks every cell against the extracted
+    rule and builds no result for it, so asking this of a table of a thousand cells is cheap.
+    `pick` runs each locator it may offer through it.
+    """
+    f = spec.fields[0]
+    view = index_of(layer).view(f.pages)
+    if isinstance(f.locator, Records):
+        r = _records(view, f, f.locator, cells=False)[0]
+    else:
+        r = _read(view, f.path, f.type, locate(view, f))
+    return r.anchors if r.status == "extracted" else None
 
 
 def extract(layer: Layer, spec: Spec, proposer: Proposer | None = None) -> Extraction:
