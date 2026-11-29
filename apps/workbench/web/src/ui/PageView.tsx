@@ -5,9 +5,12 @@
 // origin at the top left.
 //
 // The boxes of a page are one list with one tab stop. The keyboard moves an active box through
-// it, and the pointer and the keyboard report to the caller through the same two callbacks.
+// it, and the pointer and the keyboard report to the caller through the same callbacks: a box
+// was chosen, or a region was. The pointer draws a region by dragging. The keyboard makes one
+// by holding Shift while it moves: the region then reaches from the box it started on to the
+// active box, and Enter chooses it.
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import type { KeyboardEvent } from "react";
+import type { KeyboardEvent, PointerEvent } from "react";
 
 import "./PageView.css";
 
@@ -23,10 +26,17 @@ export interface PageBox {
   /** What the box is and holds: "Word: Invoice". It is the box's name for a screen reader, and
    * it is shown while the pointer is over the box or the keyboard is on it. */
   label: string;
-  /** How the box is drawn. "outline" is the default. */
-  look?: "outline" | "wash" | "strong";
+  /** How the box is drawn. "outline" is the default. "twin" has a double border, to tell one
+   * of two readings from the other without colour. */
+  look?: "outline" | "wash" | "strong" | "twin";
+  /** A letter or a short word printed at a corner of the box, such as "A": above the left
+   * corner, or under the right one. */
+  tag?: { text: string; at?: "left" | "right" };
   /** The box is the one chosen. */
   selected?: boolean;
+  /** The box is only drawn. It is no option of the list, and neither the pointer nor the
+   * keyboard comes to it: a mark around something that the list already holds, or a region. */
+  inert?: boolean;
   /** The box belongs to an answer that is no longer current. It is drawn dimmed and dashed;
    * the label says what it belongs to. */
   old?: boolean;
@@ -44,7 +54,10 @@ export interface PageViewProps {
   /** The pointer or the keyboard came to a box, or left the boxes (null). */
   onBoxActive?: (id: string | null) => void;
   /** A box was clicked, or Enter or Space was pressed on it. */
-  onBoxChoose?: (id: string) => void;
+  onBoxChoose?: (id: string, box: PageBox) => void;
+  /** A region was chosen: dragged with the pointer, or widened with Shift and the arrow keys
+   * and chosen with Enter. Left out, the page offers neither. */
+  onRegionChoose?: (region: Rect) => void;
   /** Page Up (-1) or Page Down (1) was pressed on this page. */
   onPage?: (delta: -1 | 1) => void;
   /** Says why the image at `src` did not load, in words. Left out, the page says only that it
@@ -54,7 +67,20 @@ export interface PageViewProps {
   deadline?: number;
 }
 
-type Rect = Pick<PageBox, "x0" | "y0" | "x1" | "y1">;
+export type Rect = Pick<PageBox, "x0" | "y0" | "x1" | "y1">;
+
+/** The least box that holds both. */
+export function around(a: Rect, b: Rect): Rect {
+  return {
+    x0: Math.min(a.x0, a.x1, b.x0, b.x1),
+    y0: Math.min(a.y0, a.y1, b.y0, b.y1),
+    x1: Math.max(a.x0, a.x1, b.x0, b.x1),
+    y1: Math.max(a.y0, a.y1, b.y0, b.y1),
+  };
+}
+
+/** A drag has to go this far, in CSS pixels, before it draws a region: a click may slip. */
+const DRAG_START = 5;
 
 /** The order the boxes are read in: row after row from the top, each row from the left. Boxes
  * whose tops are close, measured by the lower of the two, are one row. Returns indexes. */
@@ -165,25 +191,38 @@ function PageImage({ src, name, explain, deadline }: ImageProps) {
 
 export function PageView(props: PageViewProps) {
   const { src, width, height, boxes, name, onBoxActive, onBoxChoose, onPage, explain } = props;
+  const { onRegionChoose } = props;
   const deadline = props.deadline ?? 30_000;
   const base = useId();
   const list = useRef<HTMLDivElement>(null);
+  const frame = useRef<HTMLDivElement>(null);
   // The boxes in reading order, each with its place in the caller's order: a later box is
   // drawn over an earlier one.
-  const ordered = useMemo(
-    () => readingOrder(boxes).map((index) => ({ box: boxes[index]!, index })),
-    [boxes],
-  );
+  const ordered = useMemo(() => {
+    const live = boxes.map((box, index) => ({ box, index })).filter(({ box }) => !box.inert);
+    return readingOrder(live.map(({ box }) => box)).map((at) => live[at]!);
+  }, [boxes]);
+  const marks = useMemo(() => boxes.filter((box) => box.inert), [boxes]);
   // The box the keyboard is on is remembered by what and where it is, so it survives a new list
   // of boxes that still holds it.
   const [mark, setMark] = useState<string | null>(null);
   const [engaged, setEngaged] = useState(false);
   const [over, setOver] = useState<PageBox | null>(null);
+  // The box a region widened with Shift starts on, by its mark.
+  const [origin, setOrigin] = useState<string | null>(null);
+  // The region the pointer is dragging.
+  const [dragged, setDragged] = useState<Rect | null>(null);
+  const drag = useRef<{ x: number; y: number; px: number; py: number; on: boolean } | null>(null);
+  const justDragged = useRef(false);
 
   const markOf = (box: PageBox) => `${box.id}|${place(box)}`;
   const found = ordered.findIndex(({ box }) => markOf(box) === mark);
   const at = ordered.length === 0 ? -1 : Math.max(found, 0);
   const active = engaged ? (ordered[at]?.box ?? null) : null;
+  const first =
+    origin === null ? null : (ordered.find(({ box }) => markOf(box) === origin)?.box ?? null);
+  const widened = active && first && first !== active ? around(first, active) : null;
+  const band = dragged ?? widened;
 
   useEffect(() => {
     if (at < 0 || !engaged) return;
@@ -202,6 +241,13 @@ export function PageView(props: PageViewProps) {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     const rects = ordered.map(({ box }) => box);
     const from = engaged ? at : -1;
+    const moves = event.key.startsWith("Arrow") || event.key === "Home" || event.key === "End";
+    if (moves && onRegionChoose) {
+      // Shift keeps the box the move starts on as one corner of a region. A move without it
+      // lets the region go.
+      if (!event.shiftKey) setOrigin(null);
+      else if (first === null && active) setOrigin(markOf(active));
+    }
     switch (event.key) {
       case "ArrowRight":
         go(Math.min(from + 1, ordered.length - 1));
@@ -229,10 +275,16 @@ export function PageView(props: PageViewProps) {
       case "Enter":
       case " ":
         if (!active) return;
-        onBoxChoose?.(active.id);
+        if (widened && onRegionChoose) onRegionChoose(widened);
+        else onBoxChoose?.(active.id, active);
         break;
       case "Escape":
         if (!engaged) return;
+        // The first Escape lets a widened region go. The next leaves the boxes.
+        if (widened) {
+          setOrigin(null);
+          break;
+        }
         setEngaged(false);
         onBoxActive?.(null);
         break;
@@ -242,10 +294,72 @@ export function PageView(props: PageViewProps) {
     event.preventDefault();
   };
 
-  const shown = over ?? active;
+  // Where the pointer is, in the page's units.
+  const pointOf = (event: PointerEvent) => {
+    const rect = frame.current!.getBoundingClientRect();
+    return {
+      x: Math.min(Math.max((event.clientX - rect.left) / rect.width, 0), 1) * width,
+      y: Math.min(Math.max((event.clientY - rect.top) / rect.height, 0), 1) * height,
+    };
+  };
+  const dragging = onRegionChoose
+    ? {
+        onPointerDown: (event: PointerEvent) => {
+          if (event.button !== 0 || (event.target as Element).closest("button")) return;
+          drag.current = { ...pointOf(event), px: event.clientX, py: event.clientY, on: false };
+          justDragged.current = false;
+        },
+        onPointerMove: (event: PointerEvent) => {
+          const start = drag.current;
+          if (!start) return;
+          const far = Math.hypot(event.clientX - start.px, event.clientY - start.py) >= DRAG_START;
+          if (!start.on && !far) return;
+          if (!start.on) {
+            start.on = true;
+            // From here every move and the release come to the page, also outside it.
+            frame.current?.setPointerCapture(event.pointerId);
+          }
+          const now = pointOf(event);
+          setDragged(
+            around(
+              { x0: start.x, y0: start.y, x1: start.x, y1: start.y },
+              { x0: now.x, y0: now.y, x1: now.x, y1: now.y },
+            ),
+          );
+        },
+        onPointerUp: (event: PointerEvent) => {
+          const start = drag.current;
+          drag.current = null;
+          if (!start?.on) return;
+          const now = pointOf(event);
+          justDragged.current = true;
+          setDragged(null);
+          setOrigin(null);
+          onRegionChoose(
+            around(
+              { x0: start.x, y0: start.y, x1: start.x, y1: start.y },
+              { x0: now.x, y0: now.y, x1: now.x, y1: now.y },
+            ),
+          );
+        },
+        onPointerCancel: () => {
+          drag.current = null;
+          setDragged(null);
+        },
+      }
+    : {};
+
+  const shown = dragged ? null : (over ?? active);
   const below = shown !== null && shown.y0 / height < 0.06;
   return (
-    <div className="pageview" style={{ aspectRatio: `${width} / ${height}` }}>
+    <div
+      ref={frame}
+      className="pageview"
+      data-drawing={dragged ? true : undefined}
+      data-regions={onRegionChoose ? true : undefined}
+      style={{ aspectRatio: `${width} / ${height}` }}
+      {...dragging}
+    >
       <PageImage key={src} src={src} name={name} explain={explain} deadline={deadline} />
       {ordered.length > 0 ? (
         <div
@@ -263,6 +377,7 @@ export function PageView(props: PageViewProps) {
           }}
           onBlur={() => {
             setEngaged(false);
+            setOrigin(null);
             onBoxActive?.(null);
           }}
         >
@@ -296,10 +411,52 @@ export function PageView(props: PageViewProps) {
                 onBoxActive?.(active ? active.id : null);
               }}
               onPointerDown={() => setMark(markOf(box))}
-              onClick={() => onBoxChoose?.(box.id)}
+              onClick={() => {
+                // The release that ends a drag is no click on the box under it.
+                if (justDragged.current) justDragged.current = false;
+                else onBoxChoose?.(box.id, box);
+              }}
+            >
+              {box.tag ? (
+                <span className="pageview-tag" aria-hidden="true" data-at={box.tag.at ?? "left"}>
+                  {box.tag.text}
+                </span>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {marks.length > 0 ? (
+        <div className="pageview-marks" aria-hidden="true">
+          {marks.map((box, index) => (
+            <div
+              key={`${box.id}:${index}`}
+              className="pageview-box"
+              data-look={box.look ?? "outline"}
+              data-box={box.id}
+              data-old={box.old ? true : undefined}
+              style={{
+                color: box.color,
+                left: `${(box.x0 / width) * 100}%`,
+                top: `${(box.y0 / height) * 100}%`,
+                width: `${(Math.max(box.x1 - box.x0, 0) / width) * 100}%`,
+                height: `${(Math.max(box.y1 - box.y0, 0) / height) * 100}%`,
+              }}
             />
           ))}
         </div>
+      ) : null}
+      {band ? (
+        <div
+          className="pageview-band"
+          aria-hidden="true"
+          style={{
+            left: `${(band.x0 / width) * 100}%`,
+            top: `${(band.y0 / height) * 100}%`,
+            width: `${((band.x1 - band.x0) / width) * 100}%`,
+            height: `${((band.y1 - band.y0) / height) * 100}%`,
+          }}
+        />
       ) : null}
       {shown && shown.label !== "" ? (
         <div

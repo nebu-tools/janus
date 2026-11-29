@@ -7,6 +7,11 @@
 //
 // Storage can be full or switched off. Then the text lives only as long as the page, and the
 // editor says that once.
+//
+// Opening a saved spec replaces the text in the editor. Text that is not saved is then either
+// discarded, which the person has to choose, or set aside: kept in a list for the document,
+// under its own key, until the person opens or deletes it. Nothing in that list is ever
+// replaced or dropped by the workbench itself.
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 export interface Draft {
@@ -139,3 +144,90 @@ export function useDraft(document: string): DraftState {
     },
   };
 }
+
+/** Unsaved text that was set aside when a saved spec was opened over it. */
+export interface Kept {
+  id: string;
+  name: string;
+  text: string;
+  /** When it was set aside, as an ISO time. */
+  kept: string;
+}
+
+const keptKey = (document: string) => `janus.kept.${document}`;
+
+export function parseKept(raw: string | null): Kept[] {
+  try {
+    const value: unknown = JSON.parse(raw ?? "[]");
+    if (!Array.isArray(value)) return [];
+    return value.filter(
+      (item: Partial<Record<keyof Kept, unknown>> | null): item is Kept =>
+        typeof item?.id === "string" &&
+        typeof item.name === "string" &&
+        typeof item.text === "string" &&
+        typeof item.kept === "string",
+    );
+  } catch {
+    return [];
+  }
+}
+
+export interface KeptState {
+  /** The texts set aside for this document, the last one first. */
+  kept: readonly Kept[];
+  /** Set a text aside. */
+  keep: (draft: Pick<Draft, "name" | "text">) => void;
+  /** Take a text out of the list: it was opened or deleted. */
+  drop: (id: string) => void;
+}
+
+/** The texts set aside for a document. Two tabs share the list: each change is made to what
+ * storage holds at that moment, so neither tab overwrites what the other set aside. */
+export function useKept(document: string): KeptState {
+  const read = useCallback(
+    () => stored(() => parseKept(localStorage.getItem(keptKey(document))), null),
+    [document],
+  );
+  const [kept, setKept] = useState<readonly Kept[]>(() => read() ?? []);
+
+  const change = useCallback(
+    (edit: (now: readonly Kept[]) => readonly Kept[]) => {
+      setKept((mine) => {
+        // When storage cannot be read, the list lives in this page only.
+        const next = edit(read() ?? mine);
+        stored(() => {
+          if (next.length === 0) localStorage.removeItem(keptKey(document));
+          else localStorage.setItem(keptKey(document), JSON.stringify(next));
+        }, undefined);
+        return next;
+      });
+    },
+    [document, read],
+  );
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === keptKey(document)) setKept(parseKept(event.newValue));
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [document]);
+
+  return {
+    kept,
+    keep: (draft) =>
+      change((now) => [
+        {
+          id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+          name: draft.name,
+          text: draft.text,
+          kept: new Date().toISOString(),
+        },
+        ...now,
+      ]),
+    drop: (id) => change((now) => now.filter((item) => item.id !== id)),
+  };
+}
+
+/** Whether a draft holds text that is saved nowhere. */
+export const unsaved = (draft: Draft) => draft.text.trim() !== "" && !settled(draft);

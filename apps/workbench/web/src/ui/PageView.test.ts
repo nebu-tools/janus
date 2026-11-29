@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { nearest, readingOrder } from "./PageView.tsx";
+import { around, nearest, readingOrder } from "./PageView.tsx";
 
 const box = (x0: number, y0: number, x1: number, y1: number) => ({ x0, y0, x1, y1 });
 
@@ -60,5 +60,22 @@ describe("nearest", () => {
 
   it("is null for a box that is not there", () => {
     expect(nearest(grid, 9, 1)).toBeNull();
+  });
+});
+
+describe("the region between two boxes", () => {
+  const a = { x0: 10, y0: 10, x1: 30, y1: 20 };
+  const b = { x0: 50, y0: 40, x1: 90, y1: 52 };
+
+  it("is the least box that holds both, whichever comes first", () => {
+    expect(around(a, b)).toEqual({ x0: 10, y0: 10, x1: 90, y1: 52 });
+    expect(around(b, a)).toEqual(around(a, b));
+    expect(around(a, a)).toEqual(a);
+  });
+
+  it("takes two points of a drag in any direction", () => {
+    const point = (x: number, y: number) => ({ x0: x, y0: y, x1: x, y1: y });
+    expect(around(point(80, 60), point(20, 30))).toEqual({ x0: 20, y0: 30, x1: 80, y1: 60 });
+    expect(around(point(20, 60), point(80, 30))).toEqual({ x0: 20, y0: 30, x1: 80, y1: 60 });
   });
 });

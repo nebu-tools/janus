@@ -8,15 +8,20 @@ import type { Route } from "../lib/route.ts";
 
 interface Nav {
   route: Route;
+  /** Go to another place. The browser's back button comes back from it. */
   go: (route: Route) => void;
+  /** Change the address of this place, as when a cell is chosen. Back does not stop here. */
+  replace: (route: Route) => void;
 }
 
 const NavContext = createContext<Nav | null>(null);
 
+const here = () => parseRoute(window.location.pathname, window.location.search);
+
 export function NavProvider({ children }: { children: ReactNode }) {
-  const [route, setRoute] = useState(() => parseRoute(window.location.pathname));
+  const [route, setRoute] = useState(here);
   useEffect(() => {
-    const onPop = () => setRoute(parseRoute(window.location.pathname));
+    const onPop = () => setRoute(here());
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
@@ -24,7 +29,11 @@ export function NavProvider({ children }: { children: ReactNode }) {
     window.history.pushState(null, "", routePath(next));
     setRoute(next);
   }, []);
-  const nav = useMemo(() => ({ route, go }), [route, go]);
+  const replace = useCallback((next: Route) => {
+    window.history.replaceState(null, "", routePath(next));
+    setRoute(next);
+  }, []);
+  const nav = useMemo(() => ({ route, go, replace }), [route, go, replace]);
   return <NavContext value={nav}>{children}</NavContext>;
 }
 

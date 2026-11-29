@@ -14,7 +14,7 @@ import type { Ref } from "react";
 
 import { useAnnounce } from "../lib/announce.tsx";
 import { pageAt, stackPages, visibleRange } from "../lib/windowing.ts";
-import type { PageBox, PageViewProps } from "./PageView.tsx";
+import type { PageBox, PageViewProps, Rect } from "./PageView.tsx";
 import { PageView } from "./PageView.tsx";
 
 export interface ScrollerPage {
@@ -31,7 +31,12 @@ export interface PageScrollerHandle {
   step(delta: -1 | 1): void;
 }
 
-type Pass = Pick<PageViewProps, "onBoxActive" | "onBoxChoose" | "explain">;
+type Pass = Pick<PageViewProps, "onBoxActive" | "explain"> & {
+  /** A box of a page was chosen. */
+  onBoxChoose?: (id: string, box: PageBox, page: number) => void;
+  /** A region of a page was chosen, with the pointer or the keyboard. */
+  onRegionChoose?: (page: number, region: Rect) => void;
+};
 
 interface Props extends Pass {
   ref?: Ref<PageScrollerHandle>;
@@ -57,8 +62,17 @@ interface SlotProps extends Pass {
 const Slot = memo(function Slot(props: SlotProps) {
   const { page, top, height, width, image, boxes, onPage, onBoxActive, onBoxChoose, explain } =
     props;
+  const { onRegionChoose } = props;
   const list = useMemo(() => boxes(page.number), [boxes, page.number]);
   const turn = useCallback((delta: -1 | 1) => onPage(page.number, delta), [onPage, page.number]);
+  const choose = useCallback(
+    (id: string, box: PageBox) => onBoxChoose?.(id, box, page.number),
+    [onBoxChoose, page.number],
+  );
+  const region = useCallback(
+    (rect: Rect) => onRegionChoose?.(page.number, rect),
+    [onRegionChoose, page.number],
+  );
   return (
     <div className="scroller-page" data-page={page.number} style={{ top, height, width }}>
       <PageView
@@ -69,7 +83,8 @@ const Slot = memo(function Slot(props: SlotProps) {
         name={`Page ${page.number}`}
         onPage={turn}
         {...(onBoxActive ? { onBoxActive } : {})}
-        {...(onBoxChoose ? { onBoxChoose } : {})}
+        {...(onBoxChoose ? { onBoxChoose: choose } : {})}
+        {...(onRegionChoose ? { onRegionChoose: region } : {})}
         {...(explain ? { explain } : {})}
       />
     </div>
@@ -88,6 +103,7 @@ const OVERSCAN = 700;
 
 export function PageScroller(props: Props) {
   const { ref, pages, image, boxes, onRange, onBoxActive, onBoxChoose, explain } = props;
+  const { onRegionChoose } = props;
   const announce = useAnnounce();
   const scroller = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ width: 0, height: 0 });
@@ -204,6 +220,7 @@ export function PageScroller(props: Props) {
         onPage={onPage}
         {...(onBoxActive ? { onBoxActive } : {})}
         {...(onBoxChoose ? { onBoxChoose } : {})}
+        {...(onRegionChoose ? { onRegionChoose } : {})}
         {...(explain ? { explain } : {})}
       />,
     );
