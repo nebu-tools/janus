@@ -376,9 +376,7 @@ def load(source: str | Path | dict[str, Any]) -> Spec:
         try:
             raw = yaml.safe_load(text)
         except yaml.YAMLError as exc:
-            mark = getattr(exc, "problem_mark", None)
-            line = mark.line + 1 if mark is not None else None
-            raise SpecError(f"the spec is not YAML or JSON: {exc}", line) from None
+            raise SpecError(*_not_yaml(text, exc)) from None
     try:
         spec = _validate(_SpecSpec, raw, "the spec")
         fields = tuple(_fields(spec.fields, ""))
@@ -390,6 +388,27 @@ def load(source: str | Path | dict[str, Any]) -> Spec:
         raise SpecError("the spec has no fields")
     digest = hashlib.sha256(canonical_json(json.loads(json.dumps(raw)))).hexdigest()
     return Spec(name=spec.name, fields=fields, hash=digest)
+
+
+def _not_yaml(text: str, exc: yaml.YAMLError) -> tuple[str, int | None]:
+    """The message and the line for text that is not YAML.
+
+    The parser reports the end of the text as a place after its last line break. The line given
+    here is always a line of the text that holds something: an error at the end of the text is
+    on the last such line. The message is one line and names no line, so the two cannot differ.
+    """
+    said = [str(part) for part in (getattr(exc, "context", None), getattr(exc, "problem", None))]
+    what = ", ".join(part for part in said if part != "None") or "it cannot be read"
+    what = what.replace("'<stream end>'", "the end of the text").replace(
+        "end of stream", "end of the text"
+    )
+    mark = getattr(exc, "problem_mark", None)
+    if mark is None:
+        return f"the spec is not YAML or JSON: {what}", None
+    written = text.rstrip()
+    last = written.count("\n") + 1
+    line = last if mark.index >= len(written) else mark.line + 1
+    return f"the spec is not YAML or JSON: {what}", min(line, last)
 
 
 def _line_of(text: str, message: str) -> int | None:
