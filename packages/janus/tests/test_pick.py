@@ -50,6 +50,8 @@ def test_a_value_after_a_label_is_offered_by_its_label_and_by_its_box(invoice):
     assert found.offers[0].locator == "label"
     assert found.offers[0].says == "the value after the label 'Total due'"
     assert found.offers[0].field == {"label": "Total due"}
+    assert found.offers[0].entries == (("label", "Total due"),)
+    assert found.offers[1].entries == (("region", "{page: 1, box: [433.9, 328.4, 468.3, 339.0]}"),)
     assert found.offers[1].says == "the words inside this box on page 1"
 
 
@@ -131,6 +133,9 @@ def test_a_table_over_pages_is_offered_with_the_key_that_makes_it_whole(parts):
     found = pick(parts, 1, (b.x0, b.y0, b.x1, b.y1))
     whole, alone = [offer for offer in found.offers if offer.locator == "records"]
     assert whole.field["records"]["continues"] == "header" and "pages" not in whole.field
+    # A header with a comma is quoted, in the whole and in each entry.
+    assert "weight_g: 'Weight, g'" in whole.yaml and whole.entries[0][0] == "records"
+    assert alone.entries[1] == ("pages", "1")
     assert whole.field["records"]["header"]["weight_g"] == "Weight, g"
     assert whole.says == (
         "the rows under the header of table p1t0, over the pages that print the header again"

@@ -38,13 +38,15 @@ class Offer:
 
     `field` is the field's body as a spec holds it, `yaml` the same on one line, and `says` the
     locator in words. `locator` names its kind: "label", "cell", "records", "section" or
-    "region".
+    "region". `entries` gives each key of the body with its value as YAML, for an editor that
+    writes the locator into a field that has other keys.
     """
 
     locator: str
     says: str
     field: dict[str, Any]
     yaml: str
+    entries: tuple[tuple[str, str], ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,12 +74,26 @@ class Pick:
 Words = frozenset[int]  # words by their start offsets in the layer text
 
 
+def _entries(body: dict[str, Any]) -> tuple[tuple[str, str], ...]:
+    """Each key of a field's body with its value as it is written in a YAML flow mapping."""
+
+    def written(value: Any) -> str:
+        # Dumped inside a mapping, so text is quoted where a flow mapping needs it.
+        text = yaml.safe_dump(
+            {"k": value}, default_flow_style=True, width=10**9, allow_unicode=True, sort_keys=False
+        ).strip()
+        return text[len("{k: ") : -1]
+
+    return tuple((key, written(value)) for key, value in body.items())
+
+
 def flow(body: dict[str, Any]) -> str:
     """A field's body on one line of YAML: `{ label: Total due }`."""
-    text = yaml.safe_dump(
-        body, default_flow_style=True, width=10**9, allow_unicode=True, sort_keys=False
-    ).strip()
-    return f"{{ {text[1:-1]} }}"
+    return "{ " + ", ".join(f"{key}: {value}" for key, value in _entries(body)) + " }"
+
+
+def _offer(locator: str, says: str, body: dict[str, Any]) -> Offer:
+    return Offer(locator, says, body, flow(body), _entries(body))
 
 
 def _bound(boxes: list[Box]) -> Box:
@@ -160,7 +176,7 @@ class _Picker:
                 continue
             if got == self.want:
                 if all(o.field != candidate for o in self.offers):
-                    self.offers.append(Offer(locator, words, candidate, flow(candidate)))
+                    self.offers.append(_offer(locator, words, candidate))
                 return True
             if what and (got < self.want or got > self.want):
                 self.relate(got, what)
@@ -308,7 +324,7 @@ class _Picker:
             over_pages = over_pages or continues
             if got == self.want:
                 says = f"the rows under the header of {where}{tail}"
-                self.offers.append(Offer("records", says, body, flow(body)))
+                self.offers.append(_offer("records", says, body))
             else:
                 self.relate(got, f"the header row of {where}")
             if not tail:
@@ -383,7 +399,7 @@ class _Picker:
             body = {"region": {"page": self.page, "box": box}}
             if self.run(body) == self.want:
                 says = f"the words inside this box on page {self.page}"
-                self.offers.append(Offer("region", says, body, flow(body)))
+                self.offers.append(_offer("region", says, body))
                 return
 
 
