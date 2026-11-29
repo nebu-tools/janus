@@ -38,3 +38,32 @@ export const ready = async (request: APIRequestContext, example: Example): Promi
   }
   throw new Error(`${example} was not read in time`);
 };
+
+interface RunRow {
+  id: string;
+  status: string;
+}
+
+/** Run a spec over documents and wait until the run has ended. Returns the run's hash. */
+export const ran = async (
+  request: APIRequestContext,
+  text: string,
+  documents: readonly string[],
+  name = "",
+): Promise<string> => {
+  const sent = await request.post("/api/runs", { data: { spec: text, name, documents } });
+  const { run } = (await sent.json()) as { run: RunRow | null };
+  if (!run) throw new Error("the spec did not load, so no run was started");
+  for (let i = 0; i < 200; i++) {
+    const now = (await (await request.get(`/api/runs/${run.id}`)).json()) as { run: RunRow };
+    if (now.run.status === "done" || now.run.status === "stopped") return run.id;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error("the run did not end in time");
+};
+
+/** Remove every run, so a test starts from an empty list. */
+export const noRuns = async (request: APIRequestContext) => {
+  const rows = (await (await request.get("/api/runs")).json()) as RunRow[];
+  for (const row of rows) await request.delete(`/api/runs/${row.id}`);
+};

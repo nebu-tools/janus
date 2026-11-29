@@ -40,6 +40,7 @@
   --page-good: #4d6a31;
   --page-warn: #8a5a06;
   --page-bad: #a82f47;
+  --page-picked: #2a5db0;
   /* How strong an old answer stays on screen. */
   --old: 0.75;
 
@@ -255,14 +256,21 @@ kbd + kbd {
   white-space: nowrap;
 }
 
+/* The two lists the workbench has, and the views of the open document. Both are rows of links
+   with a mark under the one that is open. */
+.places,
 .tabs {
   display: flex;
   flex: none;
   align-self: stretch;
   gap: 4px;
+}
+
+.tabs {
   margin-left: auto;
 }
 
+.places a,
 .tabs a {
   display: flex;
   align-items: center;
@@ -272,16 +280,19 @@ kbd + kbd {
   text-decoration: none;
 }
 
+.places a:hover,
 .tabs a:hover {
   color: var(--ink);
 }
 
+.places a[aria-current="page"],
 .tabs a[aria-current="page"] {
   border-bottom-color: var(--moss);
   color: var(--ink);
   font-weight: 600;
 }
 
+.places a:focus-visible,
 .tabs a:focus-visible {
   outline-offset: -3px;
 }
@@ -327,6 +338,19 @@ kbd + kbd {
 
 .button:hover {
   border-color: var(--ink);
+}
+
+/* A button that does nothing now. It says why when it is pressed, or is left out of the tab
+   order by the browser. */
+.button:disabled,
+.button[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.button:disabled:hover,
+.button[aria-disabled="true"]:hover {
+  border-color: var(--edge);
 }
 
 .button.primary {
@@ -1179,13 +1203,692 @@ kbd + kbd {
   color: var(--jam-text);
 }
 
+/* --- Locate --------------------------------------------------------------------------------- */
+
+.locate-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 30px;
+  margin-bottom: 6px;
+}
+
+.side-section .locate-head h2 {
+  margin-bottom: 0;
+}
+
+.locate h3 {
+  margin: 14px 0 6px;
+}
+
+.locate .failure,
+.locate .old-label {
+  margin-top: 8px;
+}
+
+.locate-facts {
+  display: grid;
+  gap: 3px;
+  margin-top: 8px;
+}
+
+.locate-facts > div {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  gap: 8px;
+}
+
+.locate-facts dt {
+  color: var(--ink-2);
+  font-size: 13px;
+}
+
+.locate-text {
+  max-height: 4.5em;
+  overflow-y: auto;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.offers,
+.related {
+  display: grid;
+  gap: 8px;
+}
+
+.offer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 10px;
+  align-items: start;
+  padding: 8px 10px;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: var(--raised);
+}
+
+.offer-says {
+  grid-column: 1;
+  overflow-wrap: anywhere;
+}
+
+.offer-yaml {
+  grid-column: 1;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.offer-actions {
+  display: flex;
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.offer-actions .button {
+  justify-content: center;
+}
+
+.offer-note {
+  grid-column: 1 / -1;
+}
+
+.related-pick {
+  display: grid;
+  width: 100%;
+  gap: 1px;
+  padding: 6px 10px;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  background: var(--raised);
+  text-align: left;
+  cursor: pointer;
+}
+
+.related-pick:hover:enabled {
+  border-color: var(--ink);
+}
+
+.related-pick:disabled {
+  cursor: default;
+}
+
+.related-what {
+  color: var(--ink-2);
+  font-size: 13px;
+}
+
+.related-text {
+  display: -webkit-box;
+  overflow: hidden;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.spec-locate {
+  padding: 10px 14px 14px;
+  border-bottom: 1px solid var(--rule);
+}
+
+/* The page of the spec editor, under the row that says what can be picked on it. */
+.spec-page {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.spec-page .scroller-frame {
+  flex: 1 1 0;
+}
+
+.picktools {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 18px;
+  min-width: 0;
+  margin: 0;
+  padding: 9px 14px;
+  border: none;
+  border-bottom: 1px solid var(--rule);
+  background: var(--paper);
+}
+
+.picktools legend {
+  float: left;
+  padding: 0;
+  font-weight: 600;
+}
+
+.picktools .failure {
+  flex: 1 0 100%;
+}
+
+.notice.problem {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+
+.notice.problem .button {
+  font-family: var(--sans);
+  font-size: 14px;
+}
+
+/* What an insert or a copy came to, under its locator. */
+.locate .offer .offer-note {
+  margin: 2px 0 0;
+  font-family: var(--sans);
+  font-size: 13px;
+}
+
+.spec-tools .spec-run {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+
+/* The question a dialog asks before it replaces text that is not saved. */
+.ask {
+  display: grid;
+  gap: 10px;
+}
+
+.ask-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.dialog-body h3 {
+  margin-top: 18px;
+}
+
+.dialog-body .ask h3,
+.dialog-body > h3:first-child {
+  margin-top: 0;
+}
+
+.kept-when {
+  display: block;
+}
+
+/* --- Starting a run ------------------------------------------------------------------------- */
+
+.startrun {
+  display: grid;
+  gap: 12px;
+}
+
+.choose {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.choose legend {
+  padding: 0;
+  font-weight: 600;
+}
+
+.choose-all {
+  margin: 6px 0;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.choose-list {
+  display: grid;
+  gap: 2px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.choose-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.startrun-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+/* --- Runs ----------------------------------------------------------------------------------- */
+
+/* The runs use the look of the documents' table. Its columns take the width of what they
+   hold. */
+.runtable {
+  table-layout: auto;
+}
+
+.runtable th:nth-child(n),
+.runtable td:nth-child(n) {
+  width: auto;
+}
+
+.runtable .docname {
+  white-space: normal;
+}
+
+.runtable .status {
+  min-width: 150px;
+}
+
+.runtable .pick {
+  width: 34px;
+  padding-right: 0;
+}
+
+.runtable .pick input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--moss);
+}
+
+.runspec {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.runhash {
+  font-size: 12px;
+}
+
+.counts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  vertical-align: middle;
+}
+
+.runtable .actions .quiet {
+  margin-right: 8px;
+}
+
+/* --- A run, and two runs side by side ------------------------------------------------------- */
+
+.run {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(360px, 42%);
+  height: 100%;
+}
+
+.run-main {
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px 20px 32px;
+  border-right: 1px solid var(--rule);
+}
+
+.run-head {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.run-head h1 .quiet {
+  font-size: 14px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+
+.run-facts,
+.run-tools,
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.run-progress {
+  width: 100%;
+  height: 6px;
+  border: none;
+  border-radius: 3px;
+  background: var(--sunk);
+  accent-color: var(--moss);
+}
+
+.run-progress::-webkit-progress-bar {
+  border-radius: 3px;
+  background: var(--sunk);
+}
+
+.run-progress::-webkit-progress-value,
+.run-progress::-moz-progress-bar {
+  border-radius: 3px;
+  background: var(--moss);
+}
+
+.grid-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: var(--raised);
+}
+
+.grid-wrap:focus-visible {
+  outline-offset: 1px;
+}
+
+.grid {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.grid th,
+.grid td {
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--rule);
+  text-align: left;
+  vertical-align: top;
+  white-space: nowrap;
+}
+
+.grid tbody tr:last-child th,
+.grid tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.grid thead th {
+  padding: 7px 10px;
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.grid thead th:first-child,
+.grid thead th:last-child {
+  font-family: var(--sans);
+}
+
+.grid tbody th {
+  max-width: 220px;
+  padding: 7px 10px;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+}
+
+.grid .cellbutton {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* What became of a document, right beside its name: it is in view however many fields follow. */
+.grid .grid-state {
+  min-width: 150px;
+  max-width: 260px;
+  padding: 7px 10px;
+  color: var(--ink-2);
+  white-space: normal;
+}
+
+.grid-state[data-tone="bad"] {
+  color: var(--jam-text);
+}
+
+.run-detail {
+  margin-top: 18px;
+}
+
+.run-detail > h2 {
+  margin-bottom: 6px;
+}
+
+.run-detail .fields {
+  padding-bottom: 6px;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: var(--raised);
+}
+
+.run-spec {
+  margin-top: 18px;
+}
+
+.run-spec summary {
+  width: fit-content;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.run-spec pre {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: var(--raised);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+/* Where the pages will be, while no cell is open or the pages are on their way. */
+.pages-hint {
+  display: grid;
+  align-content: start;
+  min-width: 0;
+  padding: 48px 28px;
+  background: var(--sunk);
+}
+
+.pages-hint p {
+  max-width: 44ch;
+}
+
+.sides {
+  display: grid;
+  gap: 4px;
+}
+
+.sides > div {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+/* Which of the two runs: a letter in a box. Run B's box has a double border, as its boxes on
+   the page have. */
+.side-letter {
+  display: inline-block;
+  flex: none;
+  min-width: 20px;
+  margin-right: 6px;
+  border: 1px solid var(--ink);
+  border-radius: 3px;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+}
+
+.sides > div:last-child .side-letter,
+.reading:last-child .side-letter {
+  border-width: 3px;
+  border-style: double;
+  line-height: 12px;
+}
+
+.compare-summary {
+  font-weight: 600;
+}
+
+.legend {
+  color: var(--ink-2);
+  font-size: 13px;
+}
+
+/* How two readings differ. Each kind has its word, and its own border as well as its colour. */
+.change {
+  display: inline-block;
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  font-family: var(--sans);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 16px;
+}
+
+.change[data-change="status"] {
+  border-color: var(--jam);
+  background: var(--jam-wash);
+  color: var(--jam-text);
+}
+
+.change[data-change="value"] {
+  border-color: var(--marmalade-text);
+  background: var(--marmalade-wash);
+  color: var(--marmalade-text);
+}
+
+.change[data-change="place"] {
+  border: 1px dashed var(--edge);
+  background: var(--raised);
+  color: var(--ink-2);
+}
+
+.change[data-change="same"] {
+  border-color: var(--edge);
+  color: var(--ink-2);
+}
+
+.grid .diffcell {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  text-align: left;
+}
+
+.diff-one {
+  color: var(--ink-2);
+}
+
+.diff-two {
+  display: grid;
+  flex: none;
+}
+
+.diff-two b {
+  display: inline-block;
+  width: 12px;
+  color: var(--ink-2);
+  font-family: var(--sans);
+  font-size: 11px;
+}
+
+.readings {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.reading {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: var(--raised);
+  overflow-wrap: anywhere;
+}
+
+.reading h3 {
+  display: flex;
+  align-items: center;
+}
+
+.left-out {
+  display: grid;
+  gap: 2px;
+  margin-top: 4px;
+}
+
+.left-out .docname {
+  display: inline;
+  white-space: normal;
+}
+
+.compare-none {
+  margin-top: 10px;
+}
+
 /* --- Narrow windows -------------------------------------------------------------------------- */
 
 @media (max-width: 900px) {
   .inspect,
-  .spec {
+  .spec,
+  .run,
+  .spec-page {
     display: block;
     height: auto;
+  }
+
+  .run-main {
+    overflow: visible;
+    padding: 16px 16px 24px;
+    border-right: none;
+  }
+
+  .pages-hint {
+    padding: 24px 16px;
+    border-top: 1px solid var(--rule);
+  }
+
+  .readings {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .bar-document {
+    display: none;
+  }
+
+  /* The runs scroll sideways as one table. No cell breaks its words to fit. */
+  .runtable {
+    display: block;
+    overflow-x: auto;
+  }
+
+  .runtable th,
+  .runtable td,
+  .runtable .docname {
+    white-space: nowrap;
+  }
+
+  .runtable th:first-child {
+    min-width: 0;
+  }
+
+  .runtable .counts {
+    flex-wrap: nowrap;
+  }
+
+  .runtable .runspec {
+    overflow-wrap: normal;
   }
 
   .scroller-frame {

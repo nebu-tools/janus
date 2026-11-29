@@ -12,6 +12,19 @@ export const write = async (page: Page, text: string) => {
   await page.keyboard.insertText(text.slice(1));
 };
 
+/** The text the spec editor holds. An empty editor shows a placeholder, which is no text. */
+export const specText = (page: Page) =>
+  page.getByRole("textbox", { name: "Spec, in YAML" }).evaluate((content) =>
+    [...content.querySelectorAll(".cm-line")]
+      .map((line) => {
+        const copy = line.cloneNode(true) as Element;
+        for (const extra of copy.querySelectorAll(".cm-placeholder, .cm-widgetBuffer"))
+          extra.remove();
+        return copy.textContent ?? "";
+      })
+      .join("\n"),
+  );
+
 /** Press Tab, or Shift and Tab, until `target` has focus. */
 export const tabTo = async (page: Page, target: Locator, back = false) => {
   for (let i = 0; i < 80; i++) {

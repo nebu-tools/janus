@@ -1,23 +1,38 @@
 // Calls to the workbench server. Types come from the server's OpenAPI document.
 import type {
+  CompareOut,
   DocumentRow,
   ExtractOut,
   Inspection,
   PageLayout,
+  Pick,
+  RunOut,
+  RunRow,
+  RunStarted,
   SpecOut,
   SpecRow,
 } from "./JanusApi.gen.ts";
 
 export type {
   Box,
+  ComparedCell,
+  ComparedDocument,
+  CompareOut,
   DocumentRow,
   ExtractOut,
   FieldOut,
   Heading,
   Hit,
   Inspection,
+  Offer,
   PageLayout,
   PageSummary,
+  Pick,
+  Related,
+  RunDocument,
+  RunOut,
+  RunRow,
+  RunStarted,
   SpecRow,
   TableSummary,
 } from "./JanusApi.gen.ts";
@@ -88,6 +103,17 @@ const json = (method: string, body: unknown, signal?: AbortSignal): RequestInit 
   ...(signal ? { signal } : {}),
 });
 
+/** A file the server made, and the name it gave it. */
+export interface Download {
+  blob: Blob;
+  name: string;
+}
+
+async function download(response: Response): Promise<Download> {
+  const named = /filename="([^"]+)"/.exec(response.headers.get("content-disposition") ?? "");
+  return { blob: await response.blob(), name: named?.[1] ?? "janus-run" };
+}
+
 const doc = (document: string) => `/api/documents/${document}`;
 const spec = (name: string) => `/api/specs/${encodeURIComponent(name)}`;
 
@@ -114,6 +140,24 @@ export const api = {
   pageImage: (document: string, page: number) => `${doc(document)}/pages/${page}/image?scale=2`,
   extract: (document: string, text: string, signal?: AbortSignal) =>
     call<ExtractOut>(`${doc(document)}/extract`, json("POST", { spec: text }, signal)),
+  /** What the document prints inside a box, and the locators that find exactly it again. */
+  pick: (
+    document: string,
+    page: number,
+    box: readonly [number, number, number, number],
+    signal?: AbortSignal,
+  ) => call<Pick>(`${doc(document)}/pick`, json("POST", { page, box }, signal)),
+  runs: (signal?: AbortSignal) => call<RunRow[]>("/api/runs", signal ? { signal } : {}),
+  startRun: (text: string, name: string, documents: readonly string[]) =>
+    call<RunStarted>("/api/runs", json("POST", { spec: text, name, documents })),
+  run: (run: string, signal?: AbortSignal) =>
+    call<RunOut>(`/api/runs/${run}`, signal ? { signal } : {}),
+  stopRun: (run: string) => call<RunRow>(`/api/runs/${run}/stop`, { method: "POST" }),
+  deleteRun: (run: string) => call<void>(`/api/runs/${run}`, { method: "DELETE" }),
+  exportRun: (run: string, format: "csv" | "json") =>
+    call<Download>(`/api/runs/${run}/export?format=${format}`, {}, DEADLINE, download),
+  compare: (a: string, b: string, signal?: AbortSignal) =>
+    call<CompareOut>(`/api/compare/${a}/${b}`, signal ? { signal } : {}),
   specs: (signal?: AbortSignal) => call<SpecRow[]>("/api/specs", signal ? { signal } : {}),
   spec: (name: string) => call<SpecOut>(spec(name)),
   deleteSpec: (name: string) => call<void>(spec(name), { method: "DELETE" }),

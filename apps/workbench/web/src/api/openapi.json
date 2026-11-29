@@ -62,6 +62,138 @@
         "title": "CandidateOut",
         "type": "object"
       },
+      "CompareOut": {
+        "description": "Two runs side by side: every field both specs have, on every document both runs read.",
+        "properties": {
+          "a": {
+            "$ref": "#/components/schemas/RunRow"
+          },
+          "b": {
+            "$ref": "#/components/schemas/RunRow"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "propertyNames": {
+              "enum": [
+                "same",
+                "value",
+                "status",
+                "place"
+              ]
+            },
+            "title": "Counts",
+            "type": "object"
+          },
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/ComparedDocument"
+            },
+            "title": "Documents",
+            "type": "array"
+          },
+          "fields": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Fields",
+            "type": "array"
+          },
+          "left_out": {
+            "items": {
+              "$ref": "#/components/schemas/LeftOut"
+            },
+            "title": "Left Out",
+            "type": "array"
+          },
+          "only_a": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Only A",
+            "type": "array"
+          },
+          "only_b": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Only B",
+            "type": "array"
+          }
+        },
+        "required": [
+          "a",
+          "b",
+          "fields",
+          "only_a",
+          "only_b",
+          "documents",
+          "left_out",
+          "counts"
+        ],
+        "title": "CompareOut",
+        "type": "object"
+      },
+      "ComparedCell": {
+        "description": "One field of one document as two runs read it, and how the readings differ.\n\n`status` when the statuses differ; else `value` when the values do; else `place` when only\nthe page or a box does; else `same`.",
+        "properties": {
+          "a": {
+            "$ref": "#/components/schemas/FieldOut"
+          },
+          "b": {
+            "$ref": "#/components/schemas/FieldOut"
+          },
+          "change": {
+            "enum": [
+              "same",
+              "value",
+              "status",
+              "place"
+            ],
+            "title": "Change",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "change",
+          "a",
+          "b"
+        ],
+        "title": "ComparedCell",
+        "type": "object"
+      },
+      "ComparedDocument": {
+        "properties": {
+          "cells": {
+            "items": {
+              "$ref": "#/components/schemas/ComparedCell"
+            },
+            "title": "Cells",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "cells"
+        ],
+        "title": "ComparedDocument",
+        "type": "object"
+      },
       "DocumentRow": {
         "description": "One document in the list, and how far reading it has come.",
         "properties": {
@@ -441,6 +573,30 @@
         "title": "Inspection",
         "type": "object"
       },
+      "LeftOut": {
+        "description": "A document the two runs cannot be compared on, and why.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "why"
+        ],
+        "title": "LeftOut",
+        "type": "object"
+      },
       "Line": {
         "additionalProperties": false,
         "description": "One printed line, or one line inside a table cell.",
@@ -479,6 +635,54 @@
           "box"
         ],
         "title": "Line",
+        "type": "object"
+      },
+      "Offer": {
+        "description": "One locator that finds the picked text again.\n\n`field` is the field's body as a spec holds it, `yaml` the same on one line, and `says` the\nlocator in words. `locator` names its kind: \"label\", \"cell\", \"records\", \"section\" or\n\"region\". `entries` gives each key of the body with its value as YAML, for an editor that\nwrites the locator into a field that has other keys.",
+        "properties": {
+          "entries": {
+            "items": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "title": "Entries",
+            "type": "array"
+          },
+          "field": {
+            "additionalProperties": true,
+            "title": "Field",
+            "type": "object"
+          },
+          "locator": {
+            "title": "Locator",
+            "type": "string"
+          },
+          "says": {
+            "title": "Says",
+            "type": "string"
+          },
+          "yaml": {
+            "title": "Yaml",
+            "type": "string"
+          }
+        },
+        "required": [
+          "locator",
+          "says",
+          "field",
+          "yaml",
+          "entries"
+        ],
+        "title": "Offer",
         "type": "object"
       },
       "PageLayout": {
@@ -567,6 +771,354 @@
           "tables"
         ],
         "title": "PageSummary",
+        "type": "object"
+      },
+      "Pick": {
+        "description": "What a box on a page holds. `box` is None, and there are no offers, when it holds no\nword. `boxes` has one box for each printed line of the text.",
+        "properties": {
+          "box": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Box"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "boxes": {
+            "items": {
+              "$ref": "#/components/schemas/Box"
+            },
+            "title": "Boxes",
+            "type": "array"
+          },
+          "offers": {
+            "items": {
+              "$ref": "#/components/schemas/Offer"
+            },
+            "title": "Offers",
+            "type": "array"
+          },
+          "page": {
+            "title": "Page",
+            "type": "integer"
+          },
+          "related": {
+            "items": {
+              "$ref": "#/components/schemas/Related"
+            },
+            "title": "Related",
+            "type": "array"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "page",
+          "box",
+          "boxes",
+          "text",
+          "offers",
+          "related"
+        ],
+        "title": "Pick",
+        "type": "object"
+      },
+      "PickIn": {
+        "description": "A box on a page: of a word, a line or a cell, or one a person drew.",
+        "properties": {
+          "box": {
+            "description": "x0, y0, x1, y1 in points",
+            "maxItems": 4,
+            "minItems": 4,
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "title": "Box",
+            "type": "array"
+          },
+          "page": {
+            "minimum": 1.0,
+            "title": "Page",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "page",
+          "box"
+        ],
+        "title": "PickIn",
+        "type": "object"
+      },
+      "Related": {
+        "description": "Text close to what was picked that a locator finds. Picking `box` selects it.",
+        "properties": {
+          "box": {
+            "$ref": "#/components/schemas/Box"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "what": {
+            "title": "What",
+            "type": "string"
+          }
+        },
+        "required": [
+          "what",
+          "text",
+          "box"
+        ],
+        "title": "Related",
+        "type": "object"
+      },
+      "RunDocument": {
+        "description": "One document of a run, and how far the run is with it.",
+        "properties": {
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "default": {},
+            "title": "Counts",
+            "type": "object"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "layer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Layer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seconds"
+          },
+          "status": {
+            "default": "waiting",
+            "enum": [
+              "waiting",
+              "running",
+              "done",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "RunDocument",
+        "type": "object"
+      },
+      "RunIn": {
+        "properties": {
+          "documents": {
+            "items": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Documents",
+            "type": "array"
+          },
+          "name": {
+            "default": "",
+            "description": "what the spec is called",
+            "maxLength": 80,
+            "title": "Name",
+            "type": "string"
+          },
+          "spec": {
+            "description": "the spec's YAML text",
+            "maxLength": 200000,
+            "title": "Spec",
+            "type": "string"
+          }
+        },
+        "required": [
+          "spec",
+          "documents"
+        ],
+        "title": "RunIn",
+        "type": "object"
+      },
+      "RunOut": {
+        "description": "A run with what it read: the spec's text, the spec's fields in order, and each\ndocument's fields with their cells, by the document's hash.",
+        "properties": {
+          "fields": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Fields",
+            "type": "array"
+          },
+          "results": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/FieldOut"
+              },
+              "type": "array"
+            },
+            "title": "Results",
+            "type": "object"
+          },
+          "run": {
+            "$ref": "#/components/schemas/RunRow"
+          },
+          "spec_text": {
+            "title": "Spec Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run",
+          "spec_text",
+          "fields",
+          "results"
+        ],
+        "title": "RunOut",
+        "type": "object"
+      },
+      "RunRow": {
+        "description": "One run of one spec over one or more documents.",
+        "properties": {
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "default": {},
+            "title": "Counts",
+            "type": "object"
+          },
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/RunDocument"
+            },
+            "title": "Documents",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "order": {
+            "title": "Order",
+            "type": "integer"
+          },
+          "seconds": {
+            "default": 0.0,
+            "title": "Seconds",
+            "type": "number"
+          },
+          "spec": {
+            "title": "Spec",
+            "type": "string"
+          },
+          "spec_name": {
+            "title": "Spec Name",
+            "type": "string"
+          },
+          "started": {
+            "title": "Started",
+            "type": "string"
+          },
+          "status": {
+            "default": "queued",
+            "enum": [
+              "queued",
+              "running",
+              "done",
+              "stopped"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "order",
+          "started",
+          "spec",
+          "spec_name",
+          "documents"
+        ],
+        "title": "RunRow",
+        "type": "object"
+      },
+      "RunStarted": {
+        "description": "Either the spec did not load (`problem`) or the run is queued.",
+        "properties": {
+          "problem": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SpecProblem"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunRow"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "RunStarted",
         "type": "object"
       },
       "SpecIn": {
@@ -864,6 +1416,61 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/compare/{a}/{b}": {
+      "get": {
+        "description": "Two runs side by side, on the documents both read and the fields both have.",
+        "operationId": "compare_runs",
+        "parameters": [
+          {
+            "description": "the run's hash",
+            "in": "path",
+            "name": "a",
+            "required": true,
+            "schema": {
+              "description": "the run's hash",
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "A",
+              "type": "string"
+            }
+          },
+          {
+            "description": "the run's hash",
+            "in": "path",
+            "name": "b",
+            "required": true,
+            "schema": {
+              "description": "the run's hash",
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "B",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompareOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Compare Runs"
+      }
+    },
     "/api/documents": {
       "get": {
         "description": "Every document with its status. The client polls this while any is being read.",
@@ -1201,6 +1808,292 @@
           }
         },
         "summary": "Page Image"
+      }
+    },
+    "/api/documents/{document}/pick": {
+      "post": {
+        "description": "What the document prints inside a box, and each locator that finds exactly it again.\nEvery locator offered was run against the document first.",
+        "operationId": "pick_document",
+        "parameters": [
+          {
+            "description": "SHA-256 of the PDF",
+            "in": "path",
+            "name": "document",
+            "required": true,
+            "schema": {
+              "description": "SHA-256 of the PDF",
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Document",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PickIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pick"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Pick Document"
+      }
+    },
+    "/api/runs": {
+      "get": {
+        "description": "Every run, the last one started first. The client polls this while one is going.",
+        "operationId": "list_runs",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RunRow"
+                  },
+                  "title": "Response List Runs",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Runs"
+      },
+      "post": {
+        "description": "Queue a run of the spec over the documents. A spec that does not load starts none.",
+        "operationId": "start_run",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunStarted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start Run"
+      }
+    },
+    "/api/runs/{run}": {
+      "delete": {
+        "description": "Remove the run and what it read. A run in progress is stopped first.",
+        "operationId": "delete_run",
+        "parameters": [
+          {
+            "description": "the run's hash",
+            "in": "path",
+            "name": "run",
+            "required": true,
+            "schema": {
+              "description": "the run's hash",
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Run",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Run"
+      },
+      "get": {
+        "operationId": "get_run",
+        "parameters": [
+          {
+            "description": "the run's hash",
+            "in": "path",
+            "name": "run",
+            "required": true,
+            "schema": {
+              "description": "the run's hash",
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Run",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Run"
+      }
+    },
+    "/api/runs/{run}/export": {
+      "get": {
+        "description": "The run as a file: one CSV row for each value, or JSON with the spec's text. Both\ngive the document, the layer, the page and the boxes of every value.",
+        "operationId": "export_run",
+        "parameters": [
+          {
+            "description": "the run's hash",
+            "in": "path",
+            "name": "run",
+            "required": true,
+            "schema": {
+              "description": "the run's hash",
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Run",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "default": "csv",
+              "enum": [
+                "csv",
+                "json"
+              ],
+              "title": "Format",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {},
+              "text/csv": {}
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Export Run"
+      }
+    },
+    "/api/runs/{run}/stop": {
+      "post": {
+        "description": "Stop the run after the document it is reading. What it has read stays.",
+        "operationId": "stop_run",
+        "parameters": [
+          {
+            "description": "the run's hash",
+            "in": "path",
+            "name": "run",
+            "required": true,
+            "schema": {
+              "description": "the run's hash",
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Run",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunRow"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Stop Run"
       }
     },
     "/api/specs": {

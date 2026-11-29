@@ -1,23 +1,74 @@
-// The workbench's three places, as paths. New screens add a case here.
+// The workbench's places, as paths. What is chosen on a screen that someone may want to hand
+// on, such as a cell of a run or the two runs being compared, is in the address too.
 
 export type Route =
   | { screen: "documents" }
   | { screen: "inspect"; document: string }
-  | { screen: "spec"; document: string };
+  | { screen: "spec"; document: string }
+  | { screen: "runs" }
+  /** One run. `document` and `field` name the cell that is open. */
+  | { screen: "run"; run: string; document?: string; field?: string }
+  /** Run `a` beside run `b`. `changed` shows only the cells that differ. */
+  | {
+      screen: "compare";
+      a: string;
+      b: string;
+      changed?: boolean;
+      document?: string;
+      field?: string;
+    };
 
 const HASH = /^[0-9a-f]{64}$/;
+const isHash = (value: string | undefined | null): value is string =>
+  typeof value === "string" && HASH.test(value);
 
-export function parseRoute(path: string): Route {
-  const [, d, document, tail, ...rest] = path.split("/");
-  if (d === "d" && document !== undefined && HASH.test(document) && rest.length === 0) {
-    if (tail === undefined || tail === "") return { screen: "inspect", document };
-    if (tail === "spec") return { screen: "spec", document };
+/** The cell a query names: a document and a field of it, or neither. */
+function cell(query: URLSearchParams): { document?: string; field?: string } {
+  const document = query.get("doc");
+  const field = query.get("field");
+  return isHash(document) && field ? { document, field } : {};
+}
+
+export function parseRoute(path: string, search = ""): Route {
+  const [, head, first, second, ...rest] = path.split("/");
+  const query = new URLSearchParams(search);
+  if (head === "d" && isHash(first) && rest.length === 0) {
+    if (second === undefined || second === "") return { screen: "inspect", document: first };
+    if (second === "spec") return { screen: "spec", document: first };
+  }
+  if (head === "runs" && rest.length === 0) {
+    if ((first === undefined || first === "") && second === undefined) return { screen: "runs" };
+    if (isHash(first) && (second === undefined || second === "")) {
+      return { screen: "run", run: first, ...cell(query) };
+    }
+  }
+  if (head === "compare" && isHash(first) && isHash(second) && rest.length === 0) {
+    const changed = query.get("changed") === "1" ? { changed: true } : {};
+    return { screen: "compare", a: first, b: second, ...changed, ...cell(query) };
   }
   return { screen: "documents" };
 }
 
 export function routePath(route: Route): string {
-  if (route.screen === "inspect") return `/d/${route.document}`;
-  if (route.screen === "spec") return `/d/${route.document}/spec`;
-  return "/";
+  const query = new URLSearchParams();
+  if (route.screen === "compare" && route.changed) query.set("changed", "1");
+  if ((route.screen === "run" || route.screen === "compare") && route.document && route.field) {
+    query.set("doc", route.document);
+    query.set("field", route.field);
+  }
+  const tail = query.size > 0 ? `?${query}` : "";
+  switch (route.screen) {
+    case "inspect":
+      return `/d/${route.document}`;
+    case "spec":
+      return `/d/${route.document}/spec`;
+    case "runs":
+      return "/runs";
+    case "run":
+      return `/runs/${route.run}${tail}`;
+    case "compare":
+      return `/compare/${route.a}/${route.b}${tail}`;
+    default:
+      return "/";
+  }
 }

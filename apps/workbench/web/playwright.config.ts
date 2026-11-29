@@ -1,4 +1,4 @@
-// The three screens driven in a browser against the real server: `janus-workbench serve` with the
+// Every screen driven in a browser against the real server: `janus-workbench serve` with the
 // built client and a data directory of its own. `pnpm e2e` builds the client first.
 import { defineConfig } from "@playwright/test";
 
@@ -20,6 +20,10 @@ export default defineConfig({
     { name: "chromium", use: { browserName: "chromium" } },
     // The keyboard and what a screen reader is told differ between engines, so those tests run
     // in a second one.
-    { name: "firefox", use: { browserName: "firefox" }, testMatch: /(keyboard|axe)\.spec\.ts/ },
+    {
+      name: "firefox",
+      use: { browserName: "firefox" },
+      testMatch: /(keyboard|axe|paste|locate|runs|compare)\.spec\.ts/,
+    },
   ],
 });
