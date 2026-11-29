@@ -1,9 +1,13 @@
 """Runs: one spec over one or more documents, kept with what it read.
 
 A run is made queued. One thread takes the queued run started first and reads its documents in
-order, one `janus_pdf.extract` each, and writes each document's fields as it ends. So a run
-shows how far it is, a stop takes effect between two documents, and a run cut off by a stop of
-the server goes on with the documents it had not done.
+order. Each document is one `janus_pdf.extract` in a worker process of its own, with a deadline,
+and its fields are written as it ends. So a run shows how far it is, a stop kills the worker and
+takes effect at once, a document that takes too long fails alone, and a run cut off by a stop
+of the server goes on with the documents it had not done.
+
+`progress` answers a client that asks how far a run is: the run in short, and only the
+documents that changed since the client last asked, with what was read from them.
 
 This module also tells two runs apart (`compare`) and writes a run out (`export_json`,
 `export_csv`).
@@ -14,14 +18,15 @@ import io
 import json
 import logging
 import threading
-import time
 from typing import Any, Literal
 
 from pydantic import BaseModel, TypeAdapter
 
-import janus_pdf
-from janus_workbench.fields import FieldOut, count, fields_of, is_cell
-from janus_workbench.store import RunDocument, RunRow, Store, Unknown
+from janus_workbench import work
+from janus_workbench.fields import FieldOut, count, is_cell
+from janus_workbench.jobs import JobCancelled, JobFailed, Jobs
+from janus_workbench.settings import Settings
+from janus_workbench.store import RunDocument, Store, StoredRun, Unknown
 
 log = logging.getLogger(__name__)
 
@@ -34,14 +39,76 @@ def results(store: Store, run: str, document: str) -> list[FieldOut]:
     return [] if data is None else _FIELDS.validate_json(data)
 
 
+class RunRow(BaseModel):
+    """A run in short, as the list of runs shows it. Its documents are counted, not listed."""
+
+    id: str
+    order: int  # larger for a later run
+    started: str
+    spec: str  # the SHA-256 of the spec's text
+    spec_name: str
+    status: Literal["queued", "running", "done", "stopped"]
+    total: int  # how many documents the run has
+    ended: int  # how many of them are read or failed
+    seconds: float  # the extraction time of the documents done, added up
+    counts: dict[str, int]  # the spec's fields by status, over the documents done
+    rev: int  # one more for each change to a document
+
+
+def row_of(run: StoredRun) -> RunRow:
+    return RunRow(
+        id=run.id,
+        order=run.order,
+        started=run.started,
+        spec=run.spec,
+        spec_name=run.spec_name,
+        status=run.status,
+        total=len(run.documents),
+        ended=sum(d.status in ("done", "failed") for d in run.documents),
+        seconds=run.seconds,
+        counts=run.counts,
+        rev=run.rev,
+    )
+
+
+class RunOut(BaseModel):
+    """A run, and what changed in it after the `rev` the client named.
+
+    `documents` are the documents that changed since then, in the run's order, and `results`
+    what was read from those of them that are done, by the document's hash. A client that
+    names no `rev` gets every document and the spec's text. One that names the `rev` of its
+    last answer gets only what is new, and merges it by the documents' hashes."""
+
+    run: RunRow
+    fields: list[str]  # the spec's fields, in the spec's order
+    spec_text: str | None  # None when the client has it already
+    documents: list[RunDocument]
+    results: dict[str, list[FieldOut]]
+
+
+def progress(store: Store, run: str, since: int = 0) -> RunOut:
+    """The run, with the documents that changed after `since` and what was read from them."""
+    kept = store.run(run)
+    changed = [d for d in kept.documents if since == 0 or d.rev > since]
+    return RunOut(
+        run=row_of(kept),
+        fields=kept.fields,
+        spec_text=store.text_of_spec(kept.spec) if since == 0 else None,
+        documents=changed,
+        results={d.id: results(store, run, d.id) for d in changed if d.status == "done"},
+    )
+
+
 class Runner:
     """The thread that works through the queued runs."""
 
-    def __init__(self, store: Store) -> None:
+    def __init__(self, store: Store, jobs: Jobs, settings: Settings) -> None:
         self._store = store
+        self._jobs = jobs
+        self._deadline = settings.run_deadline
         self._lock = threading.Condition()
         self._current: str | None = None  # the run being worked on
-        self._halt = threading.Event()  # leave the current run after the document in hand
+        self._halt = threading.Event()  # leave the current run now; its worker is killed
         self._closing = False
         self._thread = threading.Thread(target=self._work, name="runs", daemon=True)
 
@@ -54,9 +121,10 @@ class Runner:
         with self._lock:
             self._lock.notify_all()
 
-    def stop(self, run: str) -> RunRow:
-        """Stop a run: it reads no further document. The documents done stay as they are.
-        Returns once the run is no longer being worked on."""
+    def stop(self, run: str) -> StoredRun:
+        """Stop a run. The document being read is given up and waits again, and no further
+        document is read. The documents done stay as they are. Returns once the run is no
+        longer being worked on."""
         with self._lock:
             row = self._store.run(run)
             self._leave(run)
@@ -111,9 +179,8 @@ class Runner:
         store = self._store
         row = store.run(run)
         try:
-            # The line break makes it text and never the name of a file; see `extract_document`.
-            spec = janus_pdf.load_spec(store.text_of_spec(row.spec) + "\n")
-        except (janus_pdf.SpecError, Unknown) as error:
+            spec = store.text_of_spec(row.spec)
+        except Unknown as error:
             for document in row.documents:
                 store.update_run_document(run, document.id, status="failed", error=str(error))
             store.update_run(run, status="done")
@@ -123,33 +190,45 @@ class Runner:
                 continue
             if self._halt.is_set():
                 return  # stopped, removed, or the server stops; the caller of the halt says which
-            store.update_run_document(run, document.id, status="running")
-            started = time.monotonic()
-            try:
-                layer = store.layer(document.id)
-            except Unknown:
+            layer = store.layer_path(document.id)
+            if not layer.is_file():
                 store.update_run_document(
                     run, document.id, status="failed", error="the document was removed"
                 )
                 continue
+            store.update_run_document(run, document.id, status="running")
             try:
-                fields = fields_of(janus_pdf.extract(layer, spec))
-            except Exception as error:
-                log.exception("run %s failed on %s", run, document.id)
-                store.update_run_document(
-                    run,
-                    document.id,
-                    status="failed",
-                    error=f"Janus failed on this document ({type(error).__name__})",
+                read = self._jobs.run(
+                    work.extract_fields,
+                    str(layer),
+                    spec,
+                    deadline=self._deadline,
+                    cancel=self._halt,
                 )
+            except JobCancelled:
+                # The worker is gone. A stop or a removal leaves the document to be read
+                # another time; a stop of the server leaves it `running`, for the next start.
+                if not self._closing:
+                    store.update_run_document(run, document.id, status="waiting")
+                return
+            except JobFailed as failure:
+                message = str(failure)
+                if message.startswith("it took longer"):
+                    message = f"reading it took longer than the limit of {self._deadline:g} seconds"
+                elif not layer.is_file():
+                    message = "the document was removed"
+                else:
+                    message = message.replace("this file", "this document")
+                store.update_run_document(run, document.id, status="failed", error=message)
                 continue
-            store.save_result(run, document.id, _FIELDS.dump_json(fields))
+            fields = _FIELDS.validate_json(read["fields"])
+            store.save_result(run, document.id, read["fields"])
             store.update_run_document(
                 run,
                 document.id,
                 status="done",
-                layer=layer.id,
-                seconds=round(time.monotonic() - started, 3),
+                layer=read["layer"],
+                seconds=read["seconds"],
                 counts=count(fields),
             )
         store.update_run(run, status="done")
@@ -268,8 +347,8 @@ def compare(store: Store, a: str, b: str) -> CompareOut:
         only_b.update(dict.fromkeys(f.path for f in read_b if f.path in paths_b - set(paths_a)))
         documents.append(ComparedDocument(id=document.id, name=document.name, cells=cells))
     return CompareOut(
-        a=run_a,
-        b=run_b,
+        a=row_of(run_a),
+        b=row_of(run_b),
         fields=list(fields),
         only_a=list(only_a),
         only_b=list(only_b),

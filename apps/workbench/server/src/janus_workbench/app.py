@@ -14,6 +14,7 @@ from typing import Annotated, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi import Path as PathParam
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
@@ -25,22 +26,22 @@ import janus_pdf
 from janus_pdf import Box, Inspection, Line, Pick, SpecError, Table, TableCell
 from janus_pdf.document.render import RENDERER
 from janus_workbench import runs, work
-from janus_workbench.fields import FieldOut, fields_of, is_cell
+from janus_workbench.fields import FieldOut, fields_of
 from janus_workbench.jobs import JobFailed, Jobs
 from janus_workbench.reading import Reader
-from janus_workbench.runs import CompareOut, Runner
+from janus_workbench.runs import CompareOut, Runner, RunOut, RunRow, row_of
 from janus_workbench.settings import Settings
 from janus_workbench.store import (
     HASH_PATTERN,
     SPEC_NAME_PATTERN,
     DocumentRow,
-    RunRow,
     SpecRow,
     Store,
     Unknown,
 )
 
 STATIC = Path(__file__).parent / "static"
+UPLOAD = ("POST", "/api/documents")  # the one request whose body is a file
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "[::1]")
 # On every response: another site's page may not embed it, and the browser takes its type as
 # given.
@@ -108,16 +109,6 @@ class RunStarted(BaseModel):
     run: RunRow | None = None
 
 
-class RunOut(BaseModel):
-    """A run with what it read: the spec's text, the spec's fields in order, and each
-    document's fields with their cells, by the document's hash."""
-
-    run: RunRow
-    spec_text: str
-    fields: list[str]
-    results: dict[str, list[FieldOut]]
-
-
 class SpecIn(BaseModel):
     text: str = Field(max_length=200_000)
 
@@ -177,15 +168,61 @@ def _static_files(directory: Path) -> dict[str, Path]:
     }
 
 
+class _BodyLimit:
+    """Refuses a request whose body is larger than `limit` bytes with 413, in the shape of
+    every other error. The body is read here, whole, before any endpoint sees a byte of it, so
+    nothing larger is ever parsed. An upload of a PDF is not held to it: that endpoint counts
+    its own bytes against its own limit while it writes them to disk."""
+
+    def __init__(self, app: ASGIApp, limit: int) -> None:
+        self.app = app
+        self.limit = limit
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or (scope["method"], scope["path"]) == UPLOAD:
+            await self.app(scope, receive, send)
+            return
+        declared = Headers(scope=scope).get("content-length", "")
+        chunks: list[bytes] = []
+        size = int(declared) if declared.isdigit() else 0
+        more = size <= self.limit
+        while more:
+            message = await receive()
+            if message["type"] != "http.request":
+                return  # the client hung up
+            chunks.append(message.get("body", b""))
+            size = sum(map(len, chunks))
+            more = message.get("more_body", False) and size <= self.limit
+        if size > self.limit:
+            refused = JSONResponse(
+                {"detail": f"the request body is larger than the limit of {self.limit} bytes"},
+                status_code=413,
+            )
+            await refused(scope, receive, send)
+            return
+        body, sent = b"".join(chunks), False
+
+        async def replay() -> Message:
+            nonlocal sent
+            if sent:
+                return await receive()
+            sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        await self.app(scope, replay, send)
+
+
 def create_app(
     settings: Settings,
     *,
     static: Path | None = STATIC,
     hosts: tuple[str, ...] | None = LOOPBACK_HOSTS,
+    jobs: Jobs | None = None,
 ) -> ASGIApp:
-    """The workbench as it is served: the API and the client behind the two checks every
-    request passes. A request must name one of `hosts` in its `Host` header; None allows any."""
-    app: ASGIApp = api(settings, static=static)
+    """The workbench as it is served: the API and the client behind the checks every request
+    passes. A request must name one of `hosts` in its `Host` header; None allows any. `jobs`
+    runs the worker processes; a test passes its own."""
+    app: ASGIApp = _BodyLimit(api(settings, static=static, jobs=jobs), settings.max_json_bytes)
     if hosts is not None:
         # A page on another site cannot reach the API by pointing a name of its own at 127.0.0.1.
         app = TrustedHostMiddleware(app, allowed_hosts=list(hosts))
@@ -193,13 +230,19 @@ def create_app(
     return _SameOrigin(app)
 
 
-def api(settings: Settings, *, static: Path | None = STATIC, start: bool = True) -> FastAPI:
+def api(
+    settings: Settings,
+    *,
+    static: Path | None = STATIC,
+    start: bool = True,
+    jobs: Jobs | None = None,
+) -> FastAPI:
     """The endpoints and the client's files, without the checks of `create_app`.
     `start=False` builds it without touching the disk, for `openapi`."""
     store: Store
     reader: Reader
     runner: Runner
-    jobs = Jobs()
+    jobs = jobs or Jobs()
     rendering = threading.BoundedSemaphore(4)
     by_page: dict[str, dict[int, PageLayout]] = {}
 
@@ -208,7 +251,7 @@ def api(settings: Settings, *, static: Path | None = STATIC, start: bool = True)
         nonlocal store, reader, runner
         store = Store(settings.data_dir)
         reader = Reader(store, jobs, settings)
-        runner = Runner(store)
+        runner = Runner(store, jobs, settings)
         reader.start()
         runner.start()
         try:
@@ -227,6 +270,12 @@ def api(settings: Settings, *, static: Path | None = STATIC, start: bool = True)
     @app.exception_handler(Unknown)
     async def unknown(_: Request, exc: Unknown) -> Response:
         return JSONResponse({"detail": str(exc)}, status_code=404)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(_: Request, exc: RequestValidationError) -> Response:
+        """Where each problem is and what it is. What the request sent is never sent back."""
+        detail = [{"loc": list(e["loc"]), "msg": e["msg"], "type": e["type"]} for e in exc.errors()]
+        return JSONResponse({"detail": detail}, status_code=422)
 
     def ready(document: str) -> DocumentRow:
         row = store.row(document)
@@ -401,35 +450,38 @@ def api(settings: Settings, *, static: Path | None = STATIC, start: bool = True)
     @app.get("/api/runs")
     def list_runs() -> list[RunRow]:
         """Every run, the last one started first. The client polls this while one is going."""
-        return store.runs()
+        return [row_of(run) for run in store.runs()]
 
     @app.post("/api/runs")
     def start_run(body: RunIn) -> RunStarted:
         """Queue a run of the spec over the documents. A spec that does not load starts none."""
         try:
-            janus_pdf.load_spec(body.spec + "\n")  # text, never a file name; see above
+            spec = janus_pdf.load_spec(body.spec + "\n")  # text, never a file name; see above
         except SpecError as error:
             return RunStarted(problem=SpecProblem(message=str(error), line=error.line))
         documents = [ready(document) for document in dict.fromkeys(body.documents)]
-        run = store.add_run(body.spec, body.name.strip(), documents)
+        fields = [f.path for f in spec.fields]
+        run = store.add_run(body.spec, body.name.strip(), documents, fields)
         runner.wake()
-        return RunStarted(run=run)
+        return RunStarted(run=row_of(run))
 
     @app.get("/api/runs/{run}")
-    def get_run(run: RunId) -> RunOut:
-        row = store.run(run)
-        results = {d.id: runs.results(store, run, d.id) for d in row.documents}
-        fields = dict.fromkeys(
-            f.path for read in results.values() for f in read if not is_cell(f.path)
-        )
-        return RunOut(
-            run=row, spec_text=store.text_of_spec(row.spec), fields=list(fields), results=results
-        )
+    def get_run(
+        run: RunId,
+        since: Annotated[
+            int, Query(ge=0, description="the `rev` of the answer the client has; 0 for none")
+        ] = 0,
+    ) -> RunOut:
+        """The run, and the documents that changed after `since` with what was read from them.
+        The client asks again with the `rev` it was given while the run is going, so each
+        document's fields are sent once."""
+        return runs.progress(store, run, since)
 
     @app.post("/api/runs/{run}/stop")
     def stop_run(run: RunId) -> RunRow:
-        """Stop the run after the document it is reading. What it has read stays."""
-        return runner.stop(run)
+        """Stop the run now. The document it is reading is given up and waits again. What it
+        has read stays."""
+        return row_of(runner.stop(run))
 
     @app.delete("/api/runs/{run}", status_code=204)
     def delete_run(run: RunId) -> None:

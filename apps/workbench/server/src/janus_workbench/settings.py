@@ -18,6 +18,8 @@ class Settings:
     read_deadline: float = 600.0  # JANUS_READ_DEADLINE, seconds for one document
     read_workers: int = 2  # JANUS_READ_WORKERS, documents read at the same time
     render_deadline: float = 30.0  # seconds for one page image
+    run_deadline: float = 120.0  # JANUS_RUN_DEADLINE, seconds for one document of a run
+    max_json_bytes: int = 1024 * 1024  # the largest JSON body a request may send
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -28,4 +30,5 @@ class Settings:
             max_pages=int(env.get("JANUS_MAX_PAGES", "2000")),
             read_deadline=float(env.get("JANUS_READ_DEADLINE", "600")),
             read_workers=max(1, int(env.get("JANUS_READ_WORKERS", "2"))),
+            run_deadline=float(env.get("JANUS_RUN_DEADLINE", "120")),
         )

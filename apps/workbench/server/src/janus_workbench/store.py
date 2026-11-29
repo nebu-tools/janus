@@ -103,10 +103,11 @@ class RunDocument(BaseModel):
     layer: str | None = None  # the layer the values were read from
     seconds: float | None = None  # how long the extraction took
     counts: dict[str, int] = {}  # the spec's fields by status
+    rev: int = 0  # the run's `rev` when this document last changed
 
 
-class RunRow(BaseModel):
-    """One run of one spec over one or more documents."""
+class StoredRun(BaseModel):
+    """One run of one spec over one or more documents, as it is kept."""
 
     id: str
     order: int  # larger for a later run; the list is sorted by it, the queue too
@@ -114,9 +115,11 @@ class RunRow(BaseModel):
     spec: str  # the SHA-256 of the spec's text
     spec_name: str
     status: Literal["queued", "running", "done", "stopped"] = "queued"
+    fields: list[str] = []  # the spec's fields, in the spec's order
     documents: list[RunDocument]
     seconds: float = 0.0  # the extraction time of the documents done, added up
     counts: dict[str, int] = {}  # the spec's fields by status, over the documents done
+    rev: int = 0  # one more for each change to a document, so a client can ask for what is new
 
 
 class Store:
@@ -149,7 +152,7 @@ class Store:
             stored = int((root / "order").read_text())
         except (OSError, ValueError):
             stored = 0
-        self._runs: dict[str, RunRow] = {}
+        self._runs: dict[str, StoredRun] = {}
         for directory in self._runs_dir.iterdir():
             run = self._load_run(directory)
             if run is None:
@@ -157,11 +160,14 @@ class Store:
                 continue
             if run.status == "running":
                 # Cut off by a stop of the server. It goes on with the documents not yet done.
+                rev = run.rev + 1
                 waiting = [
-                    d.model_copy(update={"status": "waiting"}) if d.status == "running" else d
+                    d.model_copy(update={"status": "waiting", "rev": rev})
+                    if d.status == "running"
+                    else d
                     for d in run.documents
                 ]
-                run = run.model_copy(update={"status": "queued", "documents": waiting})
+                run = run.model_copy(update={"status": "queued", "documents": waiting, "rev": rev})
                 self._save_run(run)
             self._runs[run.id] = run
         self._next = max(
@@ -362,9 +368,9 @@ class Store:
     # --- Runs ------------------------------------------------------------------------------------
 
     @staticmethod
-    def _load_run(directory: Path) -> RunRow | None:
+    def _load_run(directory: Path) -> StoredRun | None:
         try:
-            run = RunRow.model_validate_json((directory / "run.json").read_bytes())
+            run = StoredRun.model_validate_json((directory / "run.json").read_bytes())
         except (OSError, ValueError):
             return None
         return run if run.id == directory.name and _HASH.fullmatch(run.id) else None
@@ -372,21 +378,25 @@ class Store:
     def _run_dir(self, run: str) -> Path:
         return self._runs_dir / _checked(run)
 
-    def _save_run(self, run: RunRow) -> None:
+    def _save_run(self, run: StoredRun) -> None:
         self._runs[run.id] = run
         _write(self._run_dir(run.id) / "run.json", run.model_dump_json().encode())
 
-    def add_run(self, text: str, name: str, documents: list[DocumentRow]) -> RunRow:
-        """Keep a new run of the spec `text` over `documents`, queued."""
+    def add_run(
+        self, text: str, name: str, documents: list[DocumentRow], fields: list[str] | None = None
+    ) -> StoredRun:
+        """Keep a new run of the spec `text` over `documents`, queued. `fields` are the paths
+        of the spec's fields."""
         digest = hashlib.sha256(text.encode()).hexdigest()
         with self._lock:
             order, started = self._order(), _now()
-            run = RunRow(
+            run = StoredRun(
                 id=key("run", order, started, digest),
                 order=order,
                 started=started,
                 spec=digest,
                 spec_name=name,
+                fields=fields or [],
                 documents=[RunDocument(id=d.id, name=d.name) for d in documents],
             )
             _write(self._specs / f"{digest}.yaml", text.encode())
@@ -394,12 +404,12 @@ class Store:
             self._save_run(run)
             return run
 
-    def runs(self) -> list[RunRow]:
+    def runs(self) -> list[StoredRun]:
         """Every run, the last one started first."""
         with self._lock:
             return sorted(self._runs.values(), key=lambda r: r.order, reverse=True)
 
-    def run(self, run: str) -> RunRow:
+    def run(self, run: str) -> StoredRun:
         with self._lock:
             row = self._runs.get(_checked(run))
             if row is None:
@@ -416,7 +426,7 @@ class Store:
             self._save_run(run.model_copy(update={"status": "running"}))
             return run.id
 
-    def update_run(self, run: str, **changes: object) -> RunRow | None:
+    def update_run(self, run: str, **changes: object) -> StoredRun | None:
         """Change a run. A run removed in the meantime stays removed: None."""
         with self._lock:
             row = self._runs.get(run)
@@ -425,21 +435,26 @@ class Store:
             self._save_run(row.model_copy(update=changes))
             return self._runs[run]
 
-    def update_run_document(self, run: str, document: str, **changes: object) -> RunRow | None:
-        """Change one document of a run, and add the run's time and counts up again."""
+    def update_run_document(self, run: str, document: str, **changes: object) -> StoredRun | None:
+        """Change one document of a run, and add the run's time and counts up again. The run's
+        `rev` goes up by one and the document takes it."""
         with self._lock:
             row = self._runs.get(run)
             if row is None:
                 return None
+            rev = row.rev + 1
             documents = [
-                d.model_copy(update=changes) if d.id == document else d for d in row.documents
+                d.model_copy(update={**changes, "rev": rev}) if d.id == document else d
+                for d in row.documents
             ]
             counts: dict[str, int] = {}
             for d in documents:
                 for status, n in d.counts.items():
                     counts[status] = counts.get(status, 0) + n
             seconds = round(sum(d.seconds or 0.0 for d in documents), 3)
-            return self.update_run(run, documents=documents, counts=counts, seconds=seconds)
+            return self.update_run(
+                run, documents=documents, counts=counts, seconds=seconds, rev=rev
+            )
 
     def save_result(self, run: str, document: str, data: bytes) -> None:
         """Keep what a run read from one document. Nothing is kept for a run that was removed."""

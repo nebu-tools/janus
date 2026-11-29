@@ -5,11 +5,15 @@ import csv
 import hashlib
 import io
 import json
+import multiprocessing
 import threading
+import time
+from dataclasses import replace
 
-import janus_pdf
-from conftest import EXAMPLES, INVOICE, PARTS, serve, wait_until
-from janus_workbench.runs import Runner
+from conftest import EXAMPLES, INVOICE, PARTS, serve, upload, wait_until
+from janus_workbench import work
+from janus_workbench.jobs import Jobs
+from janus_workbench.settings import Settings
 from janus_workbench.store import Store
 
 SPEC = (EXAMPLES / "invoice" / "spec.yaml").read_text()
@@ -34,19 +38,35 @@ def ended(client, run: str) -> dict:
     return client.get(f"/api/runs/{run}").json()
 
 
-def stop_reaches_the_runner(monkeypatch) -> threading.Event:
-    """An event that is set once a stop or a removal has told the runner to leave its run, so
-    a test can let the document in hand end only after that."""
-    asked = threading.Event()
-    leave = Runner._leave
+class Held(Jobs):
+    """Worker processes as they are, except that the extraction of one document is a process
+    that sleeps for a minute: a document that takes far too long."""
 
-    def told(self, run):
-        self._halt.set()
-        asked.set()
-        leave(self, run)
+    def __init__(self) -> None:
+        super().__init__()
+        self.slow: str | None = None  # the hash of the slow document
+        self.entered = threading.Event()
 
-    monkeypatch.setattr(Runner, "_leave", told)
-    return asked
+    def run(self, fn, *args, deadline, cancel=None):
+        if fn is work.extract_fields and self.slow is not None and self.slow in args[0]:
+            self.entered.set()
+            return super().run(time.sleep, 60, deadline=deadline, cancel=cancel)
+        return super().run(fn, *args, deadline=deadline, cancel=cancel)
+
+
+class Gated(Jobs):
+    """Worker processes as they are, except that an extraction starts only once the test lets
+    it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.entered, self.release = threading.Event(), threading.Event()
+
+    def run(self, fn, *args, deadline, cancel=None):
+        if fn is work.extract_fields:
+            self.entered.set()
+            assert self.release.wait(30)
+        return super().run(fn, *args, deadline=deadline, cancel=cancel)
 
 
 def test_a_run_keeps_when_which_spec_which_documents_and_every_field(client, read, settings):
@@ -54,13 +74,15 @@ def test_a_run_keeps_when_which_spec_which_documents_and_every_field(client, rea
     run = start(client, SPEC, [invoice["id"], order["id"]], "Workshop invoice")
     assert run["status"] in ("queued", "running", "done")
     assert run["spec"] == hashlib.sha256(SPEC.encode()).hexdigest()
-    assert [(d["id"], d["name"]) for d in run["documents"]] == [
-        (invoice["id"], "invoice.pdf"),
-        (order["id"], "order.pdf"),
-    ]
+    assert (run["total"], run["ended"]) == (2, 0) or run["status"] != "queued"
 
     out = ended(client, run["id"])
     row = out["run"]
+    assert [(d["id"], d["name"]) for d in out["documents"]] == [
+        (invoice["id"], "invoice.pdf"),
+        (order["id"], "order.pdf"),
+    ]
+    assert (row["total"], row["ended"]) == (2, 2)
     assert row["status"] == "done" and row["spec_name"] == "Workshop invoice"
     assert row["started"].endswith("+00:00")
     assert out["spec_text"] == SPEC
@@ -74,7 +96,7 @@ def test_a_run_keeps_when_which_spec_which_documents_and_every_field(client, rea
         "vat",
         "total",
     ]
-    first, second = row["documents"]
+    first, second = out["documents"]
     assert first["status"] == "done" and first["counts"] == {"extracted": 8}
     assert first["layer"] == invoice["layer"] and first["seconds"] >= 0
     # The order form prints other labels, so the same spec finds little on it.
@@ -133,48 +155,136 @@ def test_a_run_is_refused_for_documents_that_are_not_there_or_not_ready(client, 
     assert client.get("/api/runs").json() == []
     # A document named twice is read once.
     run = start(client, ONE, [invoice["id"], invoice["id"]])
-    assert len(run["documents"]) == 1
+    assert run["total"] == 1
     assert client.get(f"/api/runs/{missing}").status_code == 404
     assert client.get("/api/runs/short").status_code == 422
 
 
-def test_a_run_shows_each_document_as_it_ends_and_stops_between_two(client, read, monkeypatch):
-    documents = [read(client, pdf)["id"] for pdf in (INVOICE, ORDER, PARTS)]
-    entered, release = threading.Event(), threading.Event()
-    real = janus_pdf.extract
+def statuses(client, run: str) -> list[str]:
+    return [d["status"] for d in client.get(f"/api/runs/{run}").json()["documents"]]
 
-    def slow(layer, spec):
-        if layer.document_hash == documents[1]:
-            entered.set()
-            assert release.wait(30)
-        return real(layer, spec)
 
-    monkeypatch.setattr(janus_pdf, "extract", slow)
-    run = start(client, ONE, documents)
-    assert entered.wait(30)
-    going = client.get(f"/api/runs/{run['id']}").json()
-    assert going["run"]["status"] == "running"
-    assert [d["status"] for d in going["run"]["documents"]] == ["done", "running", "waiting"]
-    assert list(going["results"]) == documents and going["results"][documents[2]] == []
-    assert going["results"][documents[0]][0]["status"] == "extracted"
+def test_a_stop_ends_the_document_being_read_within_a_second(settings, read):
+    jobs = Held()
+    with serve(settings, jobs=jobs) as client:
+        documents = [read(client, pdf)["id"] for pdf in (INVOICE, ORDER, PARTS)]
+        jobs.slow = documents[1]
+        run = start(client, ONE, documents)
+        assert jobs.entered.wait(30)
+        going = client.get(f"/api/runs/{run['id']}").json()
+        assert going["run"]["status"] == "running"
+        assert (going["run"]["total"], going["run"]["ended"]) == (3, 1)
+        assert [d["status"] for d in going["documents"]] == ["done", "running", "waiting"]
+        # Only a document that is done has results.
+        assert list(going["results"]) == [documents[0]]
+        assert going["results"][documents[0]][0]["status"] == "extracted"
+        wait_until(lambda: multiprocessing.active_children(), "a worker started")
+        (worker,) = multiprocessing.active_children()
 
-    # The stop is answered once the document in hand is done. The third is never read.
-    asked = stop_reaches_the_runner(monkeypatch)
-    answer: dict = {}
-    stopper = threading.Thread(
-        target=lambda: answer.update(client.post(f"/api/runs/{run['id']}/stop").json())
-    )
-    stopper.start()
-    assert asked.wait(30)
-    release.set()
-    stopper.join(30)
-    assert answer["status"] == "stopped"
-    assert [d["status"] for d in answer["documents"]] == ["done", "done", "waiting"]
-    after = client.get(f"/api/runs/{run['id']}").json()
-    assert after["run"] == answer and after["results"][documents[2]] == []
-    # Stopping a run that has ended changes nothing.
-    assert client.post(f"/api/runs/{run['id']}/stop").json() == answer
-    assert client.post(f"/api/runs/{'0' * 64}/stop").status_code == 404
+        # The stop kills the worker, which would sleep for a minute. The second document
+        # waits again, and the third is never read.
+        started = time.monotonic()
+        answer = client.post(f"/api/runs/{run['id']}/stop").json()
+        assert time.monotonic() - started < 1
+        assert not worker.is_alive() and worker.exitcode is not None  # killed and reaped
+        assert answer["status"] == "stopped" and (answer["total"], answer["ended"]) == (3, 1)
+        after = client.get(f"/api/runs/{run['id']}").json()
+        assert after["run"] == answer
+        assert [d["status"] for d in after["documents"]] == ["done", "waiting", "waiting"]
+        assert list(after["results"]) == [documents[0]]
+        # Stopping a run that has ended changes nothing.
+        assert client.post(f"/api/runs/{run['id']}/stop").json() == answer
+        assert client.post(f"/api/runs/{'0' * 64}/stop").status_code == 404
+        # The server was never held: the next run reads at once.
+        jobs.slow = None
+        assert ended(client, start(client, ONE, documents)["id"])["run"]["ended"] == 3
+
+
+def test_a_document_that_takes_longer_than_the_deadline_fails_alone(settings, read):
+    jobs = Held()
+    with serve(replace(settings, run_deadline=0.5), jobs=jobs) as client:
+        documents = [read(client, pdf)["id"] for pdf in (INVOICE, ORDER, PARTS)]
+        jobs.slow = documents[1]
+        out = ended(client, start(client, ONE, documents)["id"])
+        assert out["run"]["status"] == "done" and out["run"]["ended"] == 3
+        assert [d["status"] for d in out["documents"]] == ["done", "failed", "done"]
+        assert out["documents"][1]["error"] == (
+            "reading it took longer than the limit of 0.5 seconds"
+        )
+        assert multiprocessing.active_children() == []
+
+
+def test_a_run_is_asked_for_by_what_the_client_has(settings, read):
+    jobs = Gated()
+    with serve(settings, jobs=jobs) as client:
+        documents = [read(client, pdf)["id"] for pdf in (INVOICE, ORDER)]
+        run = start(client, SPEC, documents)["id"]
+        assert jobs.entered.wait(30)
+        # The first answer has every document and the spec's text.
+        first = client.get(f"/api/runs/{run}").json()
+        assert [d["id"] for d in first["documents"]] == documents
+        assert first["spec_text"] == SPEC and first["fields"][0] == "number"
+        assert first["results"] == {}
+        rev = first["run"]["rev"]
+        # Nothing has changed since: the answer names no document.
+        same = client.get(f"/api/runs/{run}", params={"since": rev}).json()
+        assert same["documents"] == [] and same["results"] == {} and same["spec_text"] is None
+        assert same["run"]["rev"] == rev and same["fields"] == first["fields"]
+        jobs.release.set()
+        wait_until(
+            lambda: client.get(f"/api/runs/{run}").json()["run"]["status"] == "done", "ended"
+        )
+        # Asked with what the client has, the answer holds what is new: both documents, done.
+        new = client.get(f"/api/runs/{run}", params={"since": rev}).json()
+        assert [d["status"] for d in new["documents"]] == ["done", "done"]
+        assert list(new["results"]) == documents and new["run"]["rev"] > rev
+        # Asked with a later `rev`, it holds only the documents that changed after it.
+        second_only = new["documents"][0]["rev"]
+        late = client.get(f"/api/runs/{run}", params={"since": second_only}).json()
+        assert [d["id"] for d in late["documents"]] == documents[1:]
+        assert list(late["results"]) == documents[1:]
+        done = client.get(f"/api/runs/{run}", params={"since": new["run"]["rev"]}).json()
+        assert done["documents"] == [] and done["results"] == {}
+        assert client.get(f"/api/runs/{run}", params={"since": -1}).status_code == 422
+
+
+def copies(count: int) -> list[bytes]:
+    """The invoice `count` times, each with other bytes after its end, so each is a document
+    of its own."""
+    pdf = INVOICE.read_bytes()
+    return [pdf + f"\n% copy {n}".encode() for n in range(count)]
+
+
+def test_a_run_over_200_documents_sends_each_result_once(tmp_path):
+    settings = Settings(data_dir=tmp_path / "data", read_workers=4)
+    with serve(settings) as client:
+        documents = [upload(client, pdf, f"{n}.pdf")["id"] for n, pdf in enumerate(copies(200))]
+        wait_until(
+            lambda: all(r["status"] == "ready" for r in client.get("/api/documents").json()),
+            "read",
+            seconds=300,
+        )
+        run = start(client, SPEC, documents)["id"]
+        # A client that polls as the workbench does: with the `rev` of its last answer.
+        received, polls, rev, have = 0, 0, 0, {}
+        while True:
+            answer = client.get(f"/api/runs/{run}", params={"since": rev})
+            received += len(answer.content)
+            polls += 1
+            out = answer.json()
+            rev = out["run"]["rev"]
+            have.update(out["results"])
+            if out["run"]["status"] == "done":
+                break
+            time.sleep(0.05)
+        whole = client.get(f"/api/runs/{run}")
+        assert len(have) == 200 and have == whole.json()["results"]
+        # Many polls, and still little more than one whole answer came over the wire.
+        assert polls > 10, polls
+        assert received < 1.5 * len(whole.content), (received, len(whole.content), polls)
+        # The list of runs counts a run's documents and does not list them.
+        listed = client.get("/api/runs")
+        assert len(listed.content) < 1000 and listed.json()[0]["total"] == 200
 
 
 def test_a_run_cut_off_by_a_stop_of_the_server_goes_on_at_the_next_start(settings, read):
@@ -191,35 +301,28 @@ def test_a_run_cut_off_by_a_stop_of_the_server_goes_on_at_the_next_start(setting
     with serve(settings) as client:
         out = ended(client, run.id)
         assert out["run"]["status"] == "done"
-        assert [d["status"] for d in out["run"]["documents"]] == ["done", "done"]
+        assert [d["status"] for d in out["documents"]] == ["done", "done"]
         # The document done before the stop was not read again.
         assert out["results"][documents[0]] == []
         assert out["results"][documents[1]][0]["path"] == "number"
 
 
-def test_a_document_removed_before_its_turn_fails_alone(client, read, monkeypatch):
-    invoice, order = read(client, INVOICE)["id"], read(client, ORDER)["id"]
-    entered, release = threading.Event(), threading.Event()
-    real = janus_pdf.extract
-
-    def slow(layer, spec):
-        entered.set()
-        assert release.wait(30)
-        return real(layer, spec)
-
-    monkeypatch.setattr(janus_pdf, "extract", slow)
-    run = start(client, ONE, [invoice, order])
-    assert entered.wait(30)
-    assert client.delete(f"/api/documents/{order}").status_code == 204
-    release.set()
-    out = ended(client, run["id"])
-    first, second = out["run"]["documents"]
-    assert first["status"] == "done" and out["run"]["status"] == "done"
-    assert (second["status"], second["error"]) == ("failed", "the document was removed")
-    # What the run read stays when its document goes.
-    assert client.delete(f"/api/documents/{invoice}").status_code == 204
-    kept = client.get(f"/api/runs/{run['id']}").json()
-    assert kept["results"][invoice][0]["value"] == "LC-2026-0318"
+def test_a_document_removed_before_its_turn_fails_alone(settings, read):
+    jobs = Gated()
+    with serve(settings, jobs=jobs) as client:
+        invoice, order = read(client, INVOICE)["id"], read(client, ORDER)["id"]
+        run = start(client, ONE, [invoice, order])
+        assert jobs.entered.wait(30)
+        assert client.delete(f"/api/documents/{order}").status_code == 204
+        jobs.release.set()
+        out = ended(client, run["id"])
+        first, second = out["documents"]
+        assert first["status"] == "done" and out["run"]["status"] == "done"
+        assert (second["status"], second["error"]) == ("failed", "the document was removed")
+        # What the run read stays when its document goes.
+        assert client.delete(f"/api/documents/{invoice}").status_code == 204
+        kept = client.get(f"/api/runs/{run['id']}").json()
+        assert kept["results"][invoice][0]["value"] == "LC-2026-0318"
 
 
 def test_a_run_is_removed_with_what_it_read_and_its_spec_text(client, read, settings):
@@ -242,32 +345,21 @@ def test_a_run_is_removed_with_what_it_read_and_its_spec_text(client, read, sett
     assert client.get(f"/api/runs/{named['id']}").json()["spec_text"] == SPEC
 
 
-def test_a_run_in_progress_is_stopped_before_it_is_removed(client, read, monkeypatch):
-    documents = [read(client, pdf)["id"] for pdf in (INVOICE, ORDER)]
-    entered, release = threading.Event(), threading.Event()
-    real = janus_pdf.extract
-
-    def slow(layer, spec):
-        entered.set()
-        assert release.wait(30)
-        return real(layer, spec)
-
-    monkeypatch.setattr(janus_pdf, "extract", slow)
-    run = start(client, ONE, documents)
-    assert entered.wait(30)
-    asked = stop_reaches_the_runner(monkeypatch)
-    status: list[int] = []
-    remover = threading.Thread(
-        target=lambda: status.append(client.delete(f"/api/runs/{run['id']}").status_code)
-    )
-    remover.start()
-    assert asked.wait(30)
-    release.set()
-    remover.join(30)
-    assert status == [204] and client.get("/api/runs").json() == []
-    # The runner is free again.
-    monkeypatch.setattr(janus_pdf, "extract", real)
-    assert ended(client, start(client, ONE, documents)["id"])["run"]["status"] == "done"
+def test_a_run_in_progress_is_stopped_before_it_is_removed(settings, read):
+    jobs = Held()
+    with serve(settings, jobs=jobs) as client:
+        documents = [read(client, pdf)["id"] for pdf in (INVOICE, ORDER)]
+        jobs.slow = documents[0]
+        run = start(client, ONE, documents)
+        assert jobs.entered.wait(30)
+        started = time.monotonic()
+        assert client.delete(f"/api/runs/{run['id']}").status_code == 204
+        assert time.monotonic() - started < 1
+        assert client.get("/api/runs").json() == []
+        assert not (settings.data_dir / "runs" / run["id"]).exists()
+        # The runner is free again.
+        jobs.slow = None
+        assert ended(client, start(client, ONE, documents)["id"])["run"]["status"] == "done"
 
 
 def test_a_run_exports_as_json_with_the_provenance_of_every_value(client, read):

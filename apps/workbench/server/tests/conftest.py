@@ -19,6 +19,7 @@ PDF = {"content-type": "application/pdf"}
 
 
 def serve(settings: Settings, **options) -> TestClient:
+    """`jobs=` gives the app worker processes of the test's own."""
     return TestClient(create_app(settings, static=None, **options), base_url="http://127.0.0.1")
 
 
