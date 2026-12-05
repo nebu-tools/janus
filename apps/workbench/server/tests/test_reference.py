@@ -150,3 +150,40 @@ def test_export_reference_checks_csv_and_json(client, read):
     assert len(rows) == 2
     assert {r["path"]: r["status"] for r in rows} == {"number": "match", "customer": "mismatch"}
     assert json.loads(rows[0]["boxes"])[0][0] == 1
+
+
+def test_yaml_aliases_deep_nesting_huge_ints_and_csv_formula_paths(client, read):
+    invoice = read(client, INVOICE, "invoice.pdf")
+    run = ended(client, start(client, SPEC, [invoice["id"]])["id"])["run"]
+
+    # YAML alias expansion bomb is rejected quietly with 422.
+    alias_bomb = (
+        "a: &a [1, 1, 1, 1, 1, 1, 1, 1, 1, 1]\n"
+        "b: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a, *a]\n"
+        "c: [*b, *b, *b, *b, *b, *b, *b, *b, *b, *b]\n"
+    )
+    r_alias = client.put(f"/api/runs/{run['id']}/reference", json={"reference": alias_bomb})
+    assert r_alias.status_code == 422
+    assert "alias" in r_alias.json()["detail"].lower()
+
+    # Deep nesting (600 levels) returns quiet 422 instead of 500 RecursionError.
+    deep = '{"x":' + "[" * 600 + "0" + "]" * 600 + "}"
+    r_deep = client.put(f"/api/runs/{run['id']}/reference", json={"reference": deep})
+    assert r_deep.status_code == 422
+
+    # 4,400-digit integer returns quiet 422 instead of 500 ValueError.
+    huge_int = "x: " + "9" * 4400
+    r_int = client.put(f"/api/runs/{run['id']}/reference", json={"reference": huge_int})
+    assert r_int.status_code == 422
+    assert "9" * 20 not in r_int.text
+
+    # Formula-leading path is escaped in CSV export.
+    r_formula = client.put(
+        f"/api/runs/{run['id']}/reference",
+        json={"reference": json.dumps({"=1+1": "secret"})},
+    )
+    assert r_formula.status_code == 200
+    as_csv = client.get(f"/api/runs/{run['id']}/reference/export?format=csv")
+    assert as_csv.status_code == 200
+    rows = list(csv.DictReader(io.StringIO(as_csv.content.decode("utf-8-sig"))))
+    assert rows[0]["path"] == "'=1+1"

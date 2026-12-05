@@ -22,7 +22,9 @@ def read_layer(pdf: str, cache: str, out: str, engine: str = "pymupdf") -> dict:
     """Read the PDF and write its layer to `out`. With PyMuPDF, pages are kept in `cache` as they
     are read, so a read that was stopped goes on from there."""
     parser = (
-        janus_pdf.PdfiumParser() if engine == "pdfium" else janus_pdf.PyMuPDFParser(cache=cache)
+        janus_pdf.PdfiumParser()
+        if engine in ("pdfium", "pypdfium2")
+        else janus_pdf.PyMuPDFParser(cache=cache)
     )
     layer = janus_pdf.read(Path(pdf), parser)
     path = Path(out)

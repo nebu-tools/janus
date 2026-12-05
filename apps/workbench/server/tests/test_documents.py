@@ -548,3 +548,44 @@ def test_uploading_with_pdfium_engine(client):
         headers={"content-type": "application/pdf"},
     )
     assert bad.status_code == 422
+
+
+def test_reuploading_with_different_engine_rereads_layer(client):
+    first = client.post(
+        "/api/documents?name=invoice.pdf&engine=pymupdf",
+        content=INVOICE.read_bytes(),
+        headers={"content-type": "application/pdf"},
+    )
+    assert first.status_code == 201
+    doc_id = first.json()["id"]
+    pymupdf_row = settled(client, doc_id)
+    assert pymupdf_row["engine"] == "pymupdf"
+    pymupdf_layer = pymupdf_row["layer"]
+
+    # Re-uploading with the same engine keeps the existing ready row untouched.
+    same = client.post(
+        "/api/documents?name=invoice.pdf&engine=pymupdf",
+        content=INVOICE.read_bytes(),
+        headers={"content-type": "application/pdf"},
+    )
+    assert same.status_code == 201
+    assert same.json()["status"] == "ready"
+    assert same.json()["layer"] == pymupdf_layer
+
+    # Re-uploading identical bytes with pdfium queues and reads a new pdfium layer.
+    switched = client.post(
+        "/api/documents?name=invoice.pdf&engine=pdfium",
+        content=INVOICE.read_bytes(),
+        headers={"content-type": "application/pdf"},
+    )
+    assert switched.status_code == 201
+    wait_until(
+        lambda: any(
+            r["id"] == doc_id and r["status"] == "ready" and r["engine"] == "pypdfium2"
+            for r in client.get("/api/documents").json()
+        ),
+        "switched to pdfium",
+    )
+    pdfium_row = next(r for r in client.get("/api/documents").json() if r["id"] == doc_id)
+    assert pdfium_row["engine"] == "pypdfium2"
+    assert pdfium_row["layer"] != pymupdf_layer

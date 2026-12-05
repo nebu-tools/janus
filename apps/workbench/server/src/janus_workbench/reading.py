@@ -40,6 +40,15 @@ class Reader:
         with self._lock:
             self._lock.notify_all()
 
+    def cancel(self, document: str) -> None:
+        """Stop an in-flight read of `document` and wait for its worker to exit."""
+        with self._lock:
+            cancel = self._running.get(document)
+            if cancel is not None:
+                cancel.set()
+            while document in self._running:
+                self._lock.wait()
+
     def remove(self, document: str) -> None:
         """Take the document out of the list and the queue. When it is being read, kill its
         worker process and wait until it is gone, then delete the files."""

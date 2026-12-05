@@ -43,6 +43,10 @@ HASH_PATTERN = "^[0-9a-f]{64}$"
 SPEC_NAME_PATTERN = r"^[^\x00-\x1f\x7f/\\]{1,80}$"
 
 
+def _canonical_engine(engine: str | None) -> str:
+    return "pdfium" if engine in ("pdfium", "pypdfium2") else "pymupdf"
+
+
 class Unknown(LookupError):
     """Nothing is kept under that hash or name."""
 
@@ -239,6 +243,11 @@ class Store:
         done = sum(1 for _ in cache.glob("*.json")) if cache.is_dir() else 0
         return row.model_copy(update={"pages_read": min(done, row.pages or done)})
 
+    def existing(self, document: str) -> DocumentRow | None:
+        with self._lock:
+            row = self._rows.get(_checked(document))
+            return self._with_progress(row) if row is not None else None
+
     def add(
         self,
         upload: Path,
@@ -249,16 +258,24 @@ class Store:
     ) -> DocumentRow:
         """Keep an uploaded file under its hash, queued to be read, and return its row.
 
-        Bytes that are kept already change nothing: the upload is deleted and the row stays as
-        it is, in its place. Bytes of a document that failed are a new upload: they are queued
-        again with a new order key, so the row moves to the top."""
+        Bytes that are kept already with the same engine change nothing: the upload is deleted and
+        the row stays as it is, in its place. Bytes of a document that failed, or uploaded again
+        with a different engine, are queued again with a new order key and their cached layer is
+        cleared so the requested engine reads them fresh."""
         with self._lock:
             row = self._rows.get(_checked(document))
-            if row is not None and row.status != "failed":
+            if (
+                row is not None
+                and row.status != "failed"
+                and _canonical_engine(row.engine) == _canonical_engine(engine)
+            ):
                 upload.unlink()
                 return row
             directory = self._dir(document)
             directory.mkdir(exist_ok=True)
+            shutil.rmtree(self.page_cache(document), ignore_errors=True)
+            self.layer_path(document).unlink(missing_ok=True)
+            self.layer.cache_clear()
             upload.replace(self.pdf(document))
             row = DocumentRow(
                 id=document,
@@ -303,6 +320,7 @@ class Store:
             if document not in self._rows:
                 return False
             shutil.rmtree(self.page_cache(document), ignore_errors=True)
+            self.layer.cache_clear()
             return self.update(document, **changes)
 
     def _save(self, row: DocumentRow) -> None:

@@ -71,9 +71,42 @@ def _empty_counts() -> dict[CheckStatus, int]:
     return {"match": 0, "mismatch": 0, "not_extracted": 0}
 
 
-def _plain_yaml(value: Any, *, depth: int = 0) -> Any:
+_MAX_DEPTH = 32
+_MAX_NODES = 20_000
+
+
+class _StrictYamlLoader(yaml.SafeLoader):
+    """YAML safe loader that forbids aliases and bounds nesting depth and node count."""
+
+    def __init__(self, stream: str, *, label: str) -> None:
+        super().__init__(stream)
+        self._label = label
+        self._depth = 0
+        self._nodes = 0
+
+    def compose_node(self, parent: yaml.Node | None, index: Any) -> yaml.Node | None:
+        if self.check_event(yaml.AliasEvent):
+            raise ReferenceProblem(f"{self._label} may not use YAML aliases")
+        self._nodes += 1
+        if self._nodes > _MAX_NODES:
+            raise ReferenceProblem(f"{self._label} has too many values")
+        self._depth += 1
+        if self._depth > _MAX_DEPTH + 1:
+            raise ReferenceProblem(f"{self._label} is nested too deeply")
+        try:
+            return super().compose_node(parent, index)
+        finally:
+            self._depth -= 1
+
+
+def _plain_yaml(value: Any, *, depth: int = 0, budget: list[int] | None = None) -> Any:
     """Convert YAML-loaded values to plain JSON-safe structures, rejecting unexpected types."""
-    if depth > 32:
+    if budget is None:
+        budget = [_MAX_NODES]
+    budget[0] -= 1
+    if budget[0] < 0:
+        raise ReferenceProblem("reference data has too many values")
+    if depth > _MAX_DEPTH:
         raise ReferenceProblem("reference data is nested too deeply")
     if value is None or isinstance(value, (bool, int, str)):
         return value
@@ -84,22 +117,27 @@ def _plain_yaml(value: Any, *, depth: int = 0) -> Any:
     if isinstance(value, (datetime.date, datetime.datetime)):
         return value.isoformat()
     if isinstance(value, list):
-        return [_plain_yaml(item, depth=depth + 1) for item in value]
+        return [_plain_yaml(item, depth=depth + 1, budget=budget) for item in value]
     if isinstance(value, dict):
         out: dict[str, Any] = {}
         for k, v in value.items():
             if not isinstance(k, str):
                 raise ReferenceProblem("reference data keys must be text")
-            out[k] = _plain_yaml(v, depth=depth + 1)
+            out[k] = _plain_yaml(v, depth=depth + 1, budget=budget)
         return out
     raise ReferenceProblem("reference data contains an unsupported value type")
 
 
 def _load_yaml(text: str, label: str) -> Any:
+    loader = _StrictYamlLoader(text, label=label)
     try:
-        return yaml.safe_load(text)
-    except yaml.YAMLError:
+        return loader.get_single_data()
+    except ReferenceProblem:
+        raise
+    except (yaml.YAMLError, RecursionError, ValueError):
         raise ReferenceProblem(f"{label} could not be parsed as YAML or JSON") from None
+    finally:
+        loader.dispose()
 
 
 def parse_reference(
@@ -441,7 +479,7 @@ def export_checks_csv(store: Store, run: str) -> bytes:
                     run,
                     doc.id,
                     _text(doc.name),
-                    check.path,
+                    _text(check.path),
                     check.status,
                     ""
                     if check.expected is None

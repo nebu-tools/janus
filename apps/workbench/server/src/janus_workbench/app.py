@@ -374,9 +374,14 @@ def api(
                 raise HTTPException(400, "the request has no body")
             if head != b"%PDF-":
                 raise HTTPException(422, "the file is not a PDF: it does not start with %PDF-")
-            row = await run_in_threadpool(
-                store.add, path, digest.hexdigest(), shown_name(name), size, engine
-            )
+            doc_id = digest.hexdigest()
+            existing = store.existing(doc_id)
+            if existing is not None and (existing.engine or "pymupdf") not in (
+                engine,
+                "pypdfium2" if engine == "pdfium" else engine,
+            ):
+                await run_in_threadpool(reader.cancel, doc_id)
+            row = await run_in_threadpool(store.add, path, doc_id, shown_name(name), size, engine)
             path = None  # the store has it now
         finally:
             # A client that hangs up, a file too large, not a PDF or any other failure: the
