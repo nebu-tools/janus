@@ -143,6 +143,8 @@ interface Entry {
   draftRefused: string | null;
   /** Every text of the list, with this tab's own. */
   kept: readonly Kept[];
+  /** Ids of texts set aside by this tab that storage has not yet accepted. */
+  unstoredKept: Set<string>;
   /** Why the list is not written down, or null when it is. */
   keptRefused: string | null;
   view: DraftView;
@@ -171,9 +173,9 @@ export function createDrafts(env: Environment): Drafts {
 
   const refresh = (entry: Entry) => {
     // Text is unstored only when its loss would lose something: unsaved text of the editor, or
-    // a list that holds a text.
+    // a text set aside that storage has not accepted.
     const draftRefused = unsaved(entry.draft) ? entry.draftRefused : null;
-    const keptRefused = entry.kept.length > 0 ? entry.keptRefused : null;
+    const keptRefused = entry.unstoredKept.size > 0 ? entry.keptRefused : null;
     entry.view = {
       draft: entry.draft,
       other: entry.other,
@@ -197,6 +199,7 @@ export function createDrafts(env: Environment): Drafts {
     const next = edit([...(stored ?? entry.kept)]);
     entry.kept = next;
     entry.keptRefused = write(keptKey(document), next.length ? JSON.stringify(next) : null);
+    if (entry.keptRefused === null) entry.unstoredKept.clear();
   };
 
   /** Write the editor's text down. In a conflict it goes into the list, under this tab's
@@ -237,6 +240,7 @@ export function createDrafts(env: Environment): Drafts {
       other: own && theirs && theirs.text !== own.text ? theirs : null,
       draftRefused: null,
       kept,
+      unstoredKept: new Set(),
       keptRefused: null,
       view: { draft: EMPTY, other: null, unstored: null, kept: NO_KEPT },
     };
@@ -257,11 +261,16 @@ export function createDrafts(env: Environment): Drafts {
     },
     set(document, next) {
       const entry = open(document);
-      const draft = typeof next === "function" ? next(entry.draft) : next;
-      if (draft === entry.draft) return;
+      const prev = entry.draft;
+      const draft = typeof next === "function" ? next(prev) : next;
+      if (draft === prev) return;
       entry.draft = draft;
-      // Typing the other tab's text ends the choice: there is one text.
-      if (entry.other?.text === draft.text) entry.other = null;
+      // Typing the other tab's text, or saving/opening a settled spec, ends the choice.
+      const savedNow =
+        draft.base !== null &&
+        draft.text === draft.base &&
+        (draft.base !== prev.base || (draft.text === prev.text && draft.name === prev.name));
+      if (entry.other?.text === draft.text || savedNow) entry.other = null;
       persist(document, entry);
       publish(entry);
     },
@@ -283,6 +292,7 @@ export function createDrafts(env: Environment): Drafts {
       const entry = open(document);
       const stamp = now();
       const id = `${stamp.getTime().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      entry.unstoredKept.add(id);
       editKept(document, entry, (list) => [
         { id, name: draft.name, text: draft.text, kept: stamp.toISOString() },
         ...list,
@@ -291,6 +301,7 @@ export function createDrafts(env: Environment): Drafts {
     },
     drop(document, id) {
       const entry = open(document);
+      entry.unstoredKept.delete(id);
       editKept(document, entry, (list) => list.filter((item) => item.id !== id));
       publish(entry);
     },
@@ -301,19 +312,33 @@ export function createDrafts(env: Environment): Drafts {
           // The storage was emptied. What this tab holds is written down again: its list, and
           // its text as the document's text.
           entry.other = null;
+          for (const item of entry.kept) if (!mine(item)) entry.unstoredKept.add(item.id);
           entry.keptRefused = "the browser's storage was emptied";
           editKept(document, entry, (list) => list.filter((item) => !mine(item)));
           persist(document, entry);
           publish(entry);
         } else if (key === keptKey(document)) {
-          entry.kept = parseKept(value);
-          entry.keptRefused = null;
+          const incoming = parseKept(value);
+          // Keep any texts set aside in this tab that storage previously refused, so another
+          // tab's change to the list never erases the only copy.
+          const incomingIds = new Set(incoming.map((item) => item.id));
+          const missing = entry.kept.filter(
+            (item) => !mine(item) && entry.unstoredKept.has(item.id) && !incomingIds.has(item.id),
+          );
+          entry.kept = [...missing, ...incoming];
           // Only this tab writes under its name. A text under it that this tab does not hold
           // is another tab's, which has the same name: this tab takes a new one.
           const own = entry.kept.find(mine);
           const inConflict = entry.other !== null && unsaved(entry.draft);
           if (own && env.rename && !(inConflict && own.text === entry.draft.text)) {
             tab = env.rename();
+          }
+          if (missing.length > 0) {
+            entry.keptRefused = write(keptKey(document), JSON.stringify(entry.kept));
+            if (entry.keptRefused === null) entry.unstoredKept.clear();
+          } else {
+            entry.keptRefused = null;
+            entry.unstoredKept.clear();
           }
           // Another tab took this tab's text out of the list. It is still in the editor.
           if (entry.other !== null && unsaved(entry.draft) && !entry.kept.some(mine)) {

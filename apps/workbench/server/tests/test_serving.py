@@ -314,6 +314,42 @@ def test_the_upload_keeps_its_own_limit(settings):
         assert sent.status_code == 201
 
 
+def test_many_small_streamed_chunks_count_in_linear_time():
+    import asyncio
+    import time
+
+    from janus_workbench.app import _BodyLimit
+
+    seen = b""
+
+    async def inner(_scope, receive, _send):
+        nonlocal seen
+        seen = (await receive())["body"]
+
+    async def run(count: int) -> float:
+        remaining = count
+
+        async def receive():
+            nonlocal remaining
+            remaining -= 1
+            return {"type": "http.request", "body": b"x", "more_body": remaining > 0}
+
+        async def send(_message):
+            pass
+
+        start = time.monotonic()
+        await _BodyLimit(inner, 1024 * 1024)(
+            {"type": "http", "method": "PUT", "path": "/api/specs/a", "headers": []},
+            receive,
+            send,
+        )
+        return time.monotonic() - start
+
+    elapsed = asyncio.run(run(40_000))
+    assert len(seen) == 40_000
+    assert elapsed < 1.0, f"expected linear-time chunk accounting, took {elapsed:.3f}s"
+
+
 SECRET = "s3cret-" + "z" * 300
 
 

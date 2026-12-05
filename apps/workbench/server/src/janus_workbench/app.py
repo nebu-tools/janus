@@ -185,14 +185,17 @@ class _BodyLimit:
         declared = Headers(scope=scope).get("content-length", "")
         chunks: list[bytes] = []
         size = int(declared) if declared.isdigit() else 0
-        more = size <= self.limit
-        while more:
-            message = await receive()
-            if message["type"] != "http.request":
-                return  # the client hung up
-            chunks.append(message.get("body", b""))
-            size = sum(map(len, chunks))
-            more = message.get("more_body", False) and size <= self.limit
+        if size <= self.limit:
+            size = 0
+            more = True
+            while more:
+                message = await receive()
+                if message["type"] != "http.request":
+                    return  # the client hung up
+                chunk = message.get("body", b"")
+                chunks.append(chunk)
+                size += len(chunk)
+                more = message.get("more_body", False) and size <= self.limit
         if size > self.limit:
             refused = JSONResponse(
                 {"detail": f"the request body is larger than the limit of {self.limit} bytes"},

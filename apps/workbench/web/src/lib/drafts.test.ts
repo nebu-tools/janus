@@ -175,6 +175,32 @@ describe("two tabs on one document", () => {
     expect(a.view(DOC).other).toBeNull();
   });
 
+  it("end the conflict when this tab saves its text", () => {
+    const { b, other } = conflict();
+    b.close("a");
+    other.set(DOC, (d) => ({ ...d, base: d.text }));
+    expect(other.view(DOC).other).toBeNull();
+    expect(b.stored()).toBeUndefined();
+    expect(b.kept()).toEqual([]);
+    // Reloading does not bring back the stale text from the other tab.
+    b.close("b");
+    expect(b.open("b").view(DOC).draft.text).toBe("");
+    expect(b.open("b").view(DOC).other).toBeNull();
+  });
+
+  it("keep the conflict when typing reverts to the saved base instead of saving", () => {
+    const b = browser();
+    const a = b.open("a");
+    const other = b.open("b");
+    other.set(DOC, { name: "s", text: "saved", base: "saved" });
+    a.set(DOC, text("from A"));
+    other.set(DOC, (d) => ({ ...d, text: "saved+" }));
+    expect(other.view(DOC).other?.text).toBe("from A");
+    other.set(DOC, (d) => ({ ...d, text: "saved" }));
+    expect(other.view(DOC).other?.text).toBe("from A");
+    expect(b.stored()).toBe("from A");
+  });
+
   it("store the text of a tab again when the other tab drops the document's text", () => {
     const b = browser();
     const a = b.open("a");
@@ -351,5 +377,39 @@ describe("storage that refuses", () => {
     expect(tab.view(DOC).kept.map((k) => k.text)).toEqual(["aside too", "aside"]);
     for (const item of tab.view(DOC).kept) tab.drop(DOC, item.id);
     expect(tab.unstored()).toBe(false);
+  });
+
+  it("keeps an unstored text set aside when another tab changes the list", () => {
+    const b = browser();
+    const a = b.open("a");
+    const other = b.open("b");
+    other.keep(DOC, { name: "old", text: "already stored" });
+    expect(a.view(DOC).kept.map((k) => k.text)).toEqual(["already stored"]);
+
+    // Storage fills up before A sets a text aside.
+    b.fail("QuotaExceededError");
+    a.keep(DOC, { name: "only", text: "unique unsaved text" });
+    expect(a.view(DOC).kept.map((k) => k.text)).toEqual(["unique unsaved text", "already stored"]);
+    expect(a.unstored()).toBe(true);
+
+    // Another tab updates the list while storage still refuses A's merged write.
+    const foreign = JSON.stringify([
+      { id: "foreign", name: "other", text: "from B", kept: new Date().toISOString() },
+    ]);
+    a.changed(`janus.kept.${DOC}`, foreign);
+    expect(a.view(DOC).kept.map((k) => k.text)).toEqual(["unique unsaved text", "from B"]);
+    expect(a.view(DOC).unstored).toBe("the browser's storage is full");
+    expect(a.unstored()).toBe(true);
+
+    // Once space frees up, another tab's update stores A's merged draft and clears the warning.
+    b.fail(null);
+    const foreign2 = JSON.stringify([
+      { id: "foreign2", name: "other2", text: "from B2", kept: new Date().toISOString() },
+    ]);
+    a.changed(`janus.kept.${DOC}`, foreign2);
+    expect(a.view(DOC).kept.map((k) => k.text)).toEqual(["unique unsaved text", "from B2"]);
+    expect(b.kept().map((k) => k.text)).toEqual(["unique unsaved text", "from B2"]);
+    expect(a.view(DOC).unstored).toBeNull();
+    expect(a.unstored()).toBe(false);
   });
 });
