@@ -10,6 +10,7 @@
     specs/index.json                           spec names and the hash each one points to
     runs/<run hash>/run.json                   a run: its spec, its documents, how far it is
     runs/<run hash>/<document hash>.json       what the run read from one document
+    runs/<run hash>/reference.json             reference data and rules for the run, when set
 
 Every file name is a SHA-256 the server computed. `_checked` refuses anything else before a path
 is built, so no text from a request reaches the file system. A spec's name is a key in the
@@ -31,7 +32,7 @@ import threading
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -120,6 +121,14 @@ class StoredRun(BaseModel):
     seconds: float = 0.0  # the extraction time of the documents done, added up
     counts: dict[str, int] = {}  # the spec's fields by status, over the documents done
     rev: int = 0  # one more for each change to a document, so a client can ask for what is new
+
+
+class StoredReference(BaseModel):
+    """Reference data and comparison rules kept for a run, keyed by document hash."""
+
+    documents: dict[str, dict[str, Any]] = {}
+    rules: dict[str, dict[str, Any]] = {}
+    rules_text: str = ""
 
 
 class Store:
@@ -230,7 +239,14 @@ class Store:
         done = sum(1 for _ in cache.glob("*.json")) if cache.is_dir() else 0
         return row.model_copy(update={"pages_read": min(done, row.pages or done)})
 
-    def add(self, upload: Path, document: str, name: str, size: int) -> DocumentRow:
+    def add(
+        self,
+        upload: Path,
+        document: str,
+        name: str,
+        size: int,
+        engine: Literal["pymupdf", "pdfium"] = "pymupdf",
+    ) -> DocumentRow:
         """Keep an uploaded file under its hash, queued to be read, and return its row.
 
         Bytes that are kept already change nothing: the upload is deleted and the row stays as
@@ -244,7 +260,14 @@ class Store:
             directory = self._dir(document)
             directory.mkdir(exist_ok=True)
             upload.replace(self.pdf(document))
-            row = DocumentRow(id=document, order=self._order(), name=name, size=size, added=_now())
+            row = DocumentRow(
+                id=document,
+                order=self._order(),
+                name=name,
+                size=size,
+                added=_now(),
+                engine=engine,
+            )
             self._save(row)
             return row
 
@@ -468,6 +491,31 @@ class Store:
             return (self._run_dir(run) / f"{_checked(document)}.json").read_bytes()
         except OSError:
             return None
+
+    def reference(self, run: str) -> StoredReference:
+        """Reference data and rules kept for a run, or an empty one when none is set."""
+        with self._lock:
+            self.run(run)
+            path = self._run_dir(run) / "reference.json"
+            try:
+                return StoredReference.model_validate_json(path.read_bytes())
+            except (OSError, ValueError):
+                return StoredReference()
+
+    def save_reference(self, run: str, reference: StoredReference) -> None:
+        """Keep reference data and rules for a run."""
+        with self._lock:
+            self.run(run)
+            _write(
+                self._run_dir(run) / "reference.json",
+                reference.model_dump_json().encode(),
+            )
+
+    def delete_reference(self, run: str) -> None:
+        """Remove all reference data and rules kept for a run."""
+        with self._lock:
+            self.run(run)
+            (self._run_dir(run) / "reference.json").unlink(missing_ok=True)
 
     def delete_run(self, run: str) -> None:
         """Remove a run and what it read. Its spec text goes when nothing else points to it."""

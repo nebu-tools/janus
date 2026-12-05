@@ -16,7 +16,7 @@ its type, Janus gives no value and says why.
 | --- | --- |
 | The library `janus_pdf` | Works. It reads PDFs that have a text layer, extracts by spec and compares with reference data. |
 | The command `janus` | Works: `inspect`, `extract` and `compare`. |
-| The workbench, a web app for writing specs against the page | Works: Documents, Inspect, the spec editor, click to locate, runs over many documents and the comparison of two runs. See [Workbench](#workbench) for what it lacks. |
+| The workbench, a web app for writing specs against the page | Works: Documents, Inspect, the spec editor, click to locate, runs over many documents, reference data comparison and the comparison of two runs. See [Workbench](#workbench) for what it lacks. |
 | PyPI | Not published. Install from this repository. |
 
 Scanned pages need `ocrmypdf` installed, and tables without rules in complex layouts need the
@@ -90,15 +90,18 @@ pages, and shows `inspect`.
 
 The workbench is a web app that runs on your own machine. It has these screens:
 
-- Documents takes the PDFs you drop on it, reads them and lists each with its pages, tables,
-  engine and read time.
+- Documents takes the PDFs you drop on it, reads them (with PyMuPDF or PDFium) and lists each
+  with its pages, tables, engine and read time.
 - Inspect shows the pages with the words, lines, headings and tables Janus read drawn on them.
   A search box lists every place a phrase is printed and whether it begins its line or cell.
 - The spec editor runs the spec against the open document as you type. Each field shows its
   status, value and message, and its boxes are drawn on the page.
-- Runs lists every run of a spec over one or more documents. A run opens as a table of its
-  documents by its fields, and a cell opens the document at the page and box the value was
-  read from. A run is kept until you remove it, and exports as CSV or JSON.
+- Runs lists every run of a spec over one or more documents, and starts new runs from saved
+  specs. A run opens as a table of its documents by its fields, and a cell opens the document at
+  the page and box the value was read from. A stopped run can be continued from where it left
+  off. A run's Reference view compares extracted values against uploaded or pasted YAML/JSON
+  reference data and rules, with clickable anchors and CSV/JSON export. A run is kept until you
+  remove it, and exports as CSV or JSON.
 - Compare puts two runs side by side and marks the cells that differ in status, in value, or
   only in the place the value was read from.
 
@@ -139,9 +142,7 @@ is open, and the editor says so.
 
 The workbench does not have these yet:
 
-- Checking a run against reference data. The command `janus compare` does it for one document.
-- Starting a run from a saved spec without opening the spec editor.
-- OCR and Docling. It reads every document with PyMuPDF, so a scanned page shows no words.
+- OCR and Docling. It reads documents with PyMuPDF or PDFium, so a scanned page shows no words.
 
 ## Reference
 

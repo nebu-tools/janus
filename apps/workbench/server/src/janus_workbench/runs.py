@@ -132,6 +132,19 @@ class Runner:
                 self._store.update_run(run, status="stopped")
             return self._store.run(run)
 
+    def resume(self, run: str) -> StoredRun:
+        """Continue a stopped run with the documents it has not read yet. Already-finished
+        documents stay as they are."""
+        with self._lock:
+            row = self._store.run(run)
+            if row.status == "stopped":
+                if any(d.status not in ("done", "failed") for d in row.documents):
+                    self._store.update_run(run, status="queued")
+                    self._lock.notify_all()
+                else:
+                    self._store.update_run(run, status="done")
+            return self._store.run(run)
+
     def remove(self, run: str) -> None:
         """Remove a run and what it read. A run in progress is stopped first."""
         with self._lock:

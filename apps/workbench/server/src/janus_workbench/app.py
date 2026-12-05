@@ -25,10 +25,11 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 import janus_pdf
 from janus_pdf import Box, Inspection, Line, Pick, SpecError, Table, TableCell
 from janus_pdf.document.render import RENDERER
-from janus_workbench import runs, work
+from janus_workbench import reference, runs, work
 from janus_workbench.fields import FieldOut, fields_of
 from janus_workbench.jobs import JobFailed, Jobs
 from janus_workbench.reading import Reader
+from janus_workbench.reference import ReferenceProblem, RunReferenceOut
 from janus_workbench.runs import CompareOut, Runner, RunOut, RunRow, row_of
 from janus_workbench.settings import Settings
 from janus_workbench.store import (
@@ -116,6 +117,16 @@ class SpecIn(BaseModel):
 class SpecOut(BaseModel):
     name: str
     text: str
+
+
+class ReferenceIn(BaseModel):
+    """Reference data and/or comparison rules for a run, as YAML or JSON text."""
+
+    document: Hash | None = Field(
+        default=None, description="when set, `reference` applies to this one document"
+    )
+    reference: str | None = Field(default=None, max_length=500_000)
+    rules: str | None = Field(default=None, max_length=100_000)
 
 
 def shown_name(name: str) -> str:
@@ -274,6 +285,10 @@ def api(
     async def unknown(_: Request, exc: Unknown) -> Response:
         return JSONResponse({"detail": str(exc)}, status_code=404)
 
+    @app.exception_handler(ReferenceProblem)
+    async def bad_reference(_: Request, exc: ReferenceProblem) -> Response:
+        return JSONResponse({"detail": str(exc)}, status_code=422)
+
     @app.exception_handler(RequestValidationError)
     async def invalid(_: Request, exc: RequestValidationError) -> Response:
         """Where each problem is and what it is. What the request sent is never sent back."""
@@ -326,7 +341,11 @@ def api(
         },
         responses={413: {"description": "The file is larger than the limit"}},
     )
-    async def add_document(request: Request, name: str = "document.pdf") -> DocumentRow:
+    async def add_document(
+        request: Request,
+        name: str = "document.pdf",
+        engine: Literal["pymupdf", "pdfium"] = "pymupdf",
+    ) -> DocumentRow:
         """Take a PDF as the request body and queue it for reading.
 
         A file that does not start as a PDF is refused. A PDF that cannot be read is kept, and
@@ -356,7 +375,7 @@ def api(
             if head != b"%PDF-":
                 raise HTTPException(422, "the file is not a PDF: it does not start with %PDF-")
             row = await run_in_threadpool(
-                store.add, path, digest.hexdigest(), shown_name(name), size
+                store.add, path, digest.hexdigest(), shown_name(name), size, engine
             )
             path = None  # the store has it now
         finally:
@@ -485,6 +504,55 @@ def api(
         """Stop the run now. The document it is reading is given up and waits again. What it
         has read stays."""
         return row_of(runner.stop(run))
+
+    @app.post("/api/runs/{run}/resume")
+    def resume_run(run: RunId) -> RunRow:
+        """Continue a stopped run with the documents it has not read yet."""
+        return row_of(runner.resume(run))
+
+    @app.get("/api/runs/{run}/reference")
+    def get_run_reference(run: RunId) -> RunReferenceOut:
+        """Reference data, rules and `janus_pdf.compare` checks for the run."""
+        return reference.compare_run(store, run)
+
+    @app.put("/api/runs/{run}/reference")
+    def set_run_reference(run: RunId, body: ReferenceIn) -> RunReferenceOut:
+        """Upload or update reference data and/or rules for the run, and compare."""
+        return reference.update_reference(
+            store,
+            run,
+            document=body.document,
+            reference_text=body.reference,
+            rules_text=body.rules,
+        )
+
+    @app.delete("/api/runs/{run}/reference", status_code=204)
+    def delete_run_reference(run: RunId) -> None:
+        """Remove all reference data and rules kept for the run."""
+        store.delete_reference(run)
+
+    @app.delete("/api/runs/{run}/reference/{document}")
+    def delete_document_reference(run: RunId, document: DocumentId) -> RunReferenceOut:
+        """Remove reference data for one document of the run."""
+        return reference.remove_document_reference(store, run, document)
+
+    @app.get(
+        "/api/runs/{run}/reference/export",
+        response_class=Response,
+        responses={200: {"content": {"text/csv": {}, "application/json": {}}}},
+    )
+    def export_run_reference(run: RunId, format: Literal["csv", "json"] = "csv") -> Response:
+        """Export the run's reference comparison checks as CSV or JSON."""
+        if format == "json":
+            data, kind = reference.export_checks_json(store, run), "application/json"
+        else:
+            data, kind = reference.export_checks_csv(store, run), "text/csv; charset=utf-8"
+        name = f"janus-checks-{run[:12]}.{format}"
+        return Response(
+            data,
+            media_type=kind,
+            headers={"Content-Disposition": f'attachment; filename="{name}"'},
+        )
 
     @app.delete("/api/runs/{run}", status_code=204)
     def delete_run(run: RunId) -> None:

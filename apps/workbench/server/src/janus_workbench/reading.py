@@ -95,8 +95,9 @@ class Reader:
             store.update(document, pages=pages)
             left = max(limit - (time.monotonic() - started), 0.0)
             cache, layer = str(store.page_cache(document)), str(store.layer_path(document))
+            engine = store.row(document).engine or "pymupdf"
             summary = self._jobs.run(
-                work.read_layer, pdf, cache, layer, deadline=left, cancel=cancel
+                work.read_layer, pdf, cache, layer, engine, deadline=left, cancel=cancel
             )
         except JobCancelled:
             return  # removed, or the server stops

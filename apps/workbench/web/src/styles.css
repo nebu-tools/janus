@@ -1935,6 +1935,161 @@ kbd + kbd {
   margin-top: 10px;
 }
 
+.select {
+  padding: 5px 8px;
+  border: 1px solid var(--edge);
+  border-radius: 3px;
+  background: var(--raised);
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.engine-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.startrun-spec {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.startrun-spec label {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.startrun-spec[data-stale="true"] {
+  opacity: var(--old);
+}
+
+.run-views {
+  display: flex;
+  gap: 4px;
+  margin-top: 12px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.run-views a {
+  position: relative;
+  padding: 6px 10px 8px;
+  color: var(--ink-2);
+  text-decoration: none;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.run-views a:hover {
+  color: var(--ink);
+}
+
+.run-views a[aria-current="page"] {
+  color: var(--ink);
+}
+
+.run-views a[aria-current="page"]::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: -1px;
+  height: 2px;
+  background: var(--moss);
+}
+
+.ref-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.ref-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ref-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ref-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  background: var(--raised);
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+}
+
+.ref-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ref-field label {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.ref-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ref-textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--edge);
+  border-radius: 3px;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.ref-textarea::placeholder {
+  color: var(--ink-3);
+}
+
+.ref-form-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ref-waiting {
+  margin-top: 4px;
+}
+
+.ref-table .ref-val {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  max-width: 240px;
+  overflow-wrap: anywhere;
+}
+
 /* --- Narrow windows -------------------------------------------------------------------------- */
 
 @media (max-width: 900px) {

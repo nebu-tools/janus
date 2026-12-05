@@ -524,3 +524,27 @@ def test_the_name_sent_with_a_file_is_shown_and_never_becomes_a_path(
         f"documents/{row['id']}/row.json",
         f"documents/{row['id']}/layer.json",
     }
+
+
+def test_uploading_with_pdfium_engine(client):
+    response = client.post(
+        "/api/documents?name=invoice.pdf&engine=pdfium",
+        content=INVOICE.read_bytes(),
+        headers={"content-type": "application/pdf"},
+    )
+    assert response.status_code == 201
+    doc_id = response.json()["id"]
+    wait_until(
+        lambda: client.get("/api/documents").json()[0]["status"] == "ready",
+        "pdfium read",
+    )
+    row = next(r for r in client.get("/api/documents").json() if r["id"] == doc_id)
+    assert row["engine"] == "pypdfium2"
+    assert row["pages"] == 1
+
+    bad = client.post(
+        "/api/documents?name=invoice.pdf&engine=unknown",
+        content=INVOICE.read_bytes(),
+        headers={"content-type": "application/pdf"},
+    )
+    assert bad.status_code == 422

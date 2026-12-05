@@ -62,6 +62,60 @@
         "title": "CandidateOut",
         "type": "object"
       },
+      "CheckOut": {
+        "description": "One reference leaf compared with the extracted value at the same path.",
+        "properties": {
+          "actual": {
+            "title": "Actual"
+          },
+          "boxes": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Box"
+            },
+            "title": "Boxes",
+            "type": "array"
+          },
+          "expected": {
+            "title": "Expected"
+          },
+          "message": {
+            "default": "",
+            "title": "Message",
+            "type": "string"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "match",
+              "mismatch",
+              "not_extracted"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "status"
+        ],
+        "title": "CheckOut",
+        "type": "object"
+      },
       "CompareOut": {
         "description": "Two runs side by side: every field both specs have, on every document both runs read.",
         "properties": {
@@ -192,6 +246,64 @@
           "cells"
         ],
         "title": "ComparedDocument",
+        "type": "object"
+      },
+      "DocumentChecks": {
+        "description": "Comparison checks for one document of a run.",
+        "properties": {
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/CheckOut"
+            },
+            "title": "Checks",
+            "type": "array"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "propertyNames": {
+              "enum": [
+                "match",
+                "mismatch",
+                "not_extracted"
+              ]
+            },
+            "title": "Counts",
+            "type": "object"
+          },
+          "has_reference": {
+            "title": "Has Reference",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "waiting",
+              "running",
+              "done",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "status",
+          "has_reference",
+          "checks",
+          "counts"
+        ],
+        "title": "DocumentChecks",
         "type": "object"
       },
       "DocumentRow": {
@@ -864,6 +976,50 @@
         "title": "PickIn",
         "type": "object"
       },
+      "ReferenceIn": {
+        "description": "Reference data and/or comparison rules for a run, as YAML or JSON text.",
+        "properties": {
+          "document": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "when set, `reference` applies to this one document",
+            "title": "Document"
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "maxLength": 500000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference"
+          },
+          "rules": {
+            "anyOf": [
+              {
+                "maxLength": 100000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rules"
+          }
+        },
+        "title": "ReferenceIn",
+        "type": "object"
+      },
       "Related": {
         "description": "Text close to what was picked that a locator finds. Picking `box` selects it.",
         "properties": {
@@ -1046,6 +1202,48 @@
           "results"
         ],
         "title": "RunOut",
+        "type": "object"
+      },
+      "RunReferenceOut": {
+        "description": "Reference data, rules and comparison checks for a run.",
+        "properties": {
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "propertyNames": {
+              "enum": [
+                "match",
+                "mismatch",
+                "not_extracted"
+              ]
+            },
+            "title": "Counts",
+            "type": "object"
+          },
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentChecks"
+            },
+            "title": "Documents",
+            "type": "array"
+          },
+          "has_reference": {
+            "title": "Has Reference",
+            "type": "boolean"
+          },
+          "rules_text": {
+            "title": "Rules Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "has_reference",
+          "rules_text",
+          "documents",
+          "counts"
+        ],
+        "title": "RunReferenceOut",
         "type": "object"
       },
       "RunRow": {
@@ -1531,6 +1729,20 @@
             "schema": {
               "default": "document.pdf",
               "title": "Name",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "engine",
+            "required": false,
+            "schema": {
+              "default": "pymupdf",
+              "enum": [
+                "pymupdf",
+                "pdfium"
+              ],
+              "title": "Engine",
               "type": "string"
             }
           }
@@ -2092,6 +2304,286 @@
           }
         },
         "summary": "Export Run"
+      }
+    },
+    "/api/runs/{run}/reference": {
+      "delete": {
+        "description": "Remove all reference data and rules kept for the run.",
+        "operationId": "delete_run_reference",
+        "parameters": [
+          {
+            "description": "the run's hash",
+            "in": "path",
+            "name": "run",
+            "required": true,
+            "schema": {
+              "description": "the run's hash",
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Run",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Run Reference"
+      },
+      "get": {
+        "description": "Reference data, rules and `janus_pdf.compare` checks for the run.",
+        "operationId": "get_run_reference",
+        "parameters": [
+          {
+            "description": "the run's hash",
+            "in": "path",
+            "name": "run",
+            "required": true,
+            "schema": {
+              "description": "the run's hash",
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Run",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunReferenceOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Run Reference"
+      },
+      "put": {
+        "description": "Upload or update reference data and/or rules for the run, and compare.",
+        "operationId": "set_run_reference",
+        "parameters": [
+          {
+            "description": "the run's hash",
+            "in": "path",
+            "name": "run",
+            "required": true,
+            "schema": {
+              "description": "the run's hash",
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Run",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReferenceIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunReferenceOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Set Run Reference"
+      }
+    },
+    "/api/runs/{run}/reference/export": {
+      "get": {
+        "description": "Export the run's reference comparison checks as CSV or JSON.",
+        "operationId": "export_run_reference",
+        "parameters": [
+          {
+            "description": "the run's hash",
+            "in": "path",
+            "name": "run",
+            "required": true,
+            "schema": {
+              "description": "the run's hash",
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Run",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "default": "csv",
+              "enum": [
+                "csv",
+                "json"
+              ],
+              "title": "Format",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {},
+              "text/csv": {}
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Export Run Reference"
+      }
+    },
+    "/api/runs/{run}/reference/{document}": {
+      "delete": {
+        "description": "Remove reference data for one document of the run.",
+        "operationId": "delete_document_reference",
+        "parameters": [
+          {
+            "description": "the run's hash",
+            "in": "path",
+            "name": "run",
+            "required": true,
+            "schema": {
+              "description": "the run's hash",
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Run",
+              "type": "string"
+            }
+          },
+          {
+            "description": "SHA-256 of the PDF",
+            "in": "path",
+            "name": "document",
+            "required": true,
+            "schema": {
+              "description": "SHA-256 of the PDF",
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Document",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunReferenceOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Document Reference"
+      }
+    },
+    "/api/runs/{run}/resume": {
+      "post": {
+        "description": "Continue a stopped run with the documents it has not read yet.",
+        "operationId": "resume_run",
+        "parameters": [
+          {
+            "description": "the run's hash",
+            "in": "path",
+            "name": "run",
+            "required": true,
+            "schema": {
+              "description": "the run's hash",
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Run",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunRow"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Resume Run"
       }
     },
     "/api/runs/{run}/stop": {

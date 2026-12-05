@@ -201,6 +201,7 @@ test("compare with the keyboard, from the list of runs", async ({ page, request 
   await tabTo(page, page.getByRole("link", { name: "Compare the two chosen" }), true);
   await page.keyboard.press("Enter");
   await expect(page.getByRole("heading", { level: 1, name: "Compare two runs" })).toBeVisible();
+  await expect(page.getByTestId("compare-summary")).toBeVisible();
   await expect(page.getByRole("main")).toBeFocused();
 
   // "n" and "p" go through the cells that differ, and move the keyboard to them.

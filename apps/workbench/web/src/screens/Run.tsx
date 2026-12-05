@@ -3,7 +3,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, message } from "../api/client.ts";
-import type { FieldOut, RunDocument } from "../api/client.ts";
+import type {
+  CheckOut,
+  DocumentChecks,
+  FieldOut,
+  RunDocument,
+  RunReferenceOut,
+} from "../api/client.ts";
 import { useAnnounce } from "../lib/announce.tsx";
 import { fieldLabel, groupFields } from "../lib/fields.ts";
 import { formatSeconds } from "../lib/format.ts";
@@ -30,10 +36,12 @@ import type { PageBox } from "../ui/PageView.tsx";
 import { DocumentPages, pagesBelow } from "./DocumentPages.tsx";
 import type { DocumentPagesHandle } from "./DocumentPages.tsx";
 import { FieldItem, MARK, shownValue, TONE, TONE_COLOR } from "./Fields.tsx";
+import { CHECK_TONE, checkSummary, RunReference } from "./RunReference.tsx";
 
 interface Props {
   run: string;
-  /** The cell that is open: a document and a field of it, or a cell of its records. */
+  view?: "reference" | undefined;
+  /** The cell or check that is open: a document and a field/check path. */
   document?: string | undefined;
   field?: string | undefined;
 }
@@ -50,7 +58,8 @@ function save(blob: Blob, name: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function Run({ run: id, document, field }: Props) {
+export function Run({ run: id, view, document, field }: Props) {
+  const isRef = view === "reference";
   const announce = useAnnounce();
   const { go, replace } = useNav();
   // What this screen has of the run. Each request names its `rev`, so the server sends only
@@ -70,12 +79,30 @@ export function Run({ run: id, document, field }: Props) {
   );
   const out = loaded.shown?.input === id ? loaded.shown.output : null;
   const row = out?.run ?? null;
+  const endedCount = row?.ended ?? 0;
+  const refLoaded = useLiveRun<string, RunReferenceOut>(
+    `${id}:${endedCount}`,
+    () => ({
+      delay: 0,
+      run: (_, signal) => api.runReference(id, signal),
+    }),
+    [id],
+  );
+  const [refOverride, setRefOverride] = useState<{
+    ended: number;
+    out: RunReferenceOut;
+  } | null>(null);
+  const reference =
+    refOverride && refOverride.ended === endedCount
+      ? refOverride.out
+      : (refLoaded.shown?.output ?? null);
   const [asking, setAsking] = useState(false);
-  // Why the last stop, removal or export failed.
+  // Why the last stop, continue, removal or export failed.
   const [failed, setFailed] = useState<string | null>(null);
   const [exported, setExported] = useState("");
   const pages = useRef<DocumentPagesHandle>(null);
   const table = useRef<HTMLTableElement>(null);
+  const refTable = useRef<HTMLTableElement>(null);
 
   // The run is asked for again while it is going, and not after a failure.
   const busy = row !== null && going(row);
@@ -108,6 +135,11 @@ export function Run({ run: id, document, field }: Props) {
     [read, openPath],
   );
   const openField = read.find((f) => f.path === open?.field) ?? null;
+  const openCheck = isRef
+    ? (reference?.documents
+        .find((d) => d.id === open?.document)
+        ?.checks.find((c) => c.path === open?.field) ?? null)
+    : null;
 
   const select = useCallback(
     (doc: RunDocument, path: string, value: FieldOut | undefined) => {
@@ -123,8 +155,34 @@ export function Run({ run: id, document, field }: Props) {
     [id, replace, announce],
   );
 
+  const selectCheck = useCallback(
+    (doc: DocumentChecks, check: CheckOut) => {
+      replace({ screen: "run", run: id, view: "reference", document: doc.id, field: check.path });
+      const box = check.boxes?.[0];
+      if (box && pagesBelow()) pages.current?.reveal(box);
+      const page = check.page ? `, page ${check.page}` : "";
+      announce(`${doc.name}, ${check.path}: ${check.status}${page}`);
+    },
+    [id, replace, announce],
+  );
+
   const boxes = useCallback(
     (page: number): PageBox[] => {
+      if (isRef) {
+        if (!openCheck) return [];
+        const color = TONE_COLOR[CHECK_TONE[openCheck.status]];
+        const label = `Check ${openCheck.path}: ${openCheck.status}`;
+        return (openCheck.boxes ?? [])
+          .filter((box) => box.page === page)
+          .map((box) => ({
+            id: openCheck.path,
+            ...box,
+            color,
+            label,
+            look: "strong",
+            selected: true,
+          }));
+      }
       if (!openField) return [];
       const list: PageBox[] = [];
       const color = TONE_COLOR[TONE[openField.status]];
@@ -147,9 +205,11 @@ export function Run({ run: id, document, field }: Props) {
       }
       return list;
     },
-    [openField],
+    [isRef, openCheck, openField],
   );
-  const target = openField?.boxes?.[0] ?? openField?.candidates?.[0]?.boxes[0] ?? null;
+  const target = isRef
+    ? (openCheck?.boxes?.[0] ?? null)
+    : (openField?.boxes?.[0] ?? openField?.candidates?.[0]?.boxes[0] ?? null);
 
   const stop = async () => {
     setFailed(null);
@@ -158,6 +218,17 @@ export function Run({ run: id, document, field }: Props) {
       again();
     } catch (e) {
       setFailed(`The run was not stopped: ${message(e)}`);
+    }
+  };
+  const resume = async () => {
+    setFailed(null);
+    try {
+      await api.resumeRun(id);
+      wasBusy.current = true;
+      announce("Continuing the run");
+      again();
+    } catch (e) {
+      setFailed(`The run was not continued: ${message(e)}`);
     }
   };
   const remove = async () => {
@@ -182,19 +253,39 @@ export function Run({ run: id, document, field }: Props) {
     }
   };
 
-  const focusCell = (document: string, path: string) => {
-    const cell = table.current?.querySelector<HTMLElement>(
-      `[data-cell="${CSS.escape(`${document}:${path}`)}"]`,
+  const focusCell = (docId: string, path: string) => {
+    const activeTable = isRef ? refTable.current : table.current;
+    const cell = activeTable?.querySelector<HTMLElement>(
+      `[data-cell="${CSS.escape(`${docId}:${path}`)}"]`,
     );
     cell?.focus({ preventScroll: true });
     cell?.scrollIntoView({ block: "center", inline: "nearest" });
   };
   const toCell = () => {
-    if (open) focusCell(open.document, fieldOf(open.field));
+    if (open) focusCell(open.document, isRef ? open.field : fieldOf(open.field));
   };
 
-  // The cells that are not extracted, in the order of the table, for the two shortcuts.
+  // The cells that are not extracted (or checks that do not match in Reference view), for n / p.
   const step = (delta: 1 | -1) => {
+    if (isRef) {
+      if (!reference) return;
+      const items = reference.documents.flatMap((doc) =>
+        doc.checks.filter((check) => check.status !== "match").map((check) => ({ doc, check })),
+      );
+      if (items.length === 0) {
+        announce("Every check matches");
+        return;
+      }
+      const at = items.findIndex(
+        (c) => c.doc.id === open?.document && c.check.path === open?.field,
+      );
+      const next =
+        items[(at < 0 ? (delta > 0 ? 0 : -1) : at + delta + items.length) % items.length] ??
+        items.at(-1)!;
+      focusCell(next.doc.id, next.check.path);
+      selectCheck(next.doc, next.check);
+      return;
+    }
     if (!out || !results) return;
     const cells = out.documents.flatMap((doc) =>
       (out?.fields ?? []).flatMap((path) => {
@@ -219,8 +310,16 @@ export function Run({ run: id, document, field }: Props) {
   };
 
   useShortcuts([
-    { key: "n", does: "Next field that is not extracted", run: () => step(1) },
-    { key: "p", does: "Previous field that is not extracted", run: () => step(-1) },
+    {
+      key: "n",
+      does: isRef ? "Next check that does not match" : "Next field that is not extracted",
+      run: () => step(1),
+    },
+    {
+      key: "p",
+      does: isRef ? "Previous check that does not match" : "Previous field that is not extracted",
+      run: () => step(-1),
+    },
     { key: "]", does: "Next page", run: () => pages.current?.step(1) },
     { key: "[", does: "Previous page", run: () => pages.current?.step(-1) },
   ]);
@@ -283,6 +382,10 @@ export function Run({ run: id, document, field }: Props) {
               <button type="button" className="button" onClick={() => void stop()}>
                 Stop the run
               </button>
+            ) : row.status === "stopped" && row.ended < row.total ? (
+              <button type="button" className="button primary" onClick={() => void resume()}>
+                Continue the run
+              </button>
             ) : null}
             <button type="button" className="button" onClick={() => void exportAs("csv")}>
               Export CSV
@@ -332,111 +435,146 @@ export function Run({ run: id, document, field }: Props) {
             />
           ) : null}
           {stale ? <Old testId="old-run">This table is from before the failure.</Old> : null}
+          <nav className="run-views" aria-label="Views of this run">
+            <Link to={{ screen: "run", run: id }} aria-current={!isRef ? "page" : undefined}>
+              Extraction
+            </Link>
+            <Link
+              to={{ screen: "run", run: id, view: "reference" }}
+              aria-current={isRef ? "page" : undefined}
+            >
+              Reference
+              {reference?.has_reference && checkSummary(reference.counts) ? (
+                <span className="quiet"> ({checkSummary(reference.counts)})</span>
+              ) : null}
+            </Link>
+          </nav>
         </div>
 
-        <SideScroll
-          className="grid-wrap"
-          tabIndex={0}
-          role="group"
-          aria-label="Documents by fields"
-        >
-          <table className="grid" ref={table} data-stale={stale}>
-            <caption className="visually-hidden">
-              Each document of the run with the value of each field
-            </caption>
-            <thead>
-              <tr>
-                <th scope="col" className="stay">
-                  Document
-                </th>
-                <th scope="col">Read</th>
-                {out.fields.map((path) => (
-                  <th key={path} scope="col">
-                    {path}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {out.documents.map((doc) => {
-                const values = results?.[doc.id] ?? NONE;
-                return (
-                  <tr key={doc.id} data-status={doc.status ?? "waiting"}>
-                    <th scope="row" className="stay">
-                      <span className="docname">{doc.name}</span>
+        {isRef ? (
+          <RunReference
+            run={id}
+            documents={out.documents}
+            reference={reference}
+            loading={refLoaded.pending}
+            error={refLoaded.error}
+            stale={refLoaded.stale}
+            again={() => {
+              setRefOverride(null);
+              refLoaded.again();
+            }}
+            onUpdated={(next) => setRefOverride({ ended: endedCount, out: next })}
+            open={open}
+            onSelect={selectCheck}
+            tableRef={refTable}
+          />
+        ) : (
+          <>
+            <SideScroll
+              className="grid-wrap"
+              tabIndex={0}
+              role="group"
+              aria-label="Documents by fields"
+            >
+              <table className="grid" ref={table} data-stale={stale}>
+                <caption className="visually-hidden">
+                  Each document of the run with the value of each field
+                </caption>
+                <thead>
+                  <tr>
+                    <th scope="col" className="stay">
+                      Document
                     </th>
-                    <td
-                      className="grid-state"
-                      data-tone={doc.status === "failed" ? "bad" : undefined}
-                    >
-                      {documentState(row, doc)}
-                      {doc.status === "done" && typeof doc.seconds === "number" ? (
-                        <span className="quiet"> in {formatSeconds(doc.seconds)}</span>
-                      ) : null}
-                    </td>
-                    {out.fields.map((path) => {
-                      const value = values.find((f) => f.path === path);
-                      const here = open?.document === doc.id && fieldOf(open.field) === path;
-                      return (
-                        <td key={path}>
-                          {value ? (
-                            <button
-                              type="button"
-                              className="cellbutton"
-                              data-cell={`${doc.id}:${path}`}
-                              data-tone={TONE[value.status]}
-                              aria-pressed={here}
-                              aria-label={`${doc.name}, ${path}: ${shownValue(value) || "no value"}, ${value.status}`}
-                              title={
-                                value.status === "extracted"
-                                  ? undefined
-                                  : value.message || value.status
-                              }
-                              onClick={() => select(doc, path, value)}
-                            >
-                              {MARK[TONE[value.status]] !== "" ? (
-                                <span className="cellmark" aria-hidden="true">
-                                  {MARK[TONE[value.status]]}
-                                </span>
-                              ) : null}
-                              {shownValue(value) || value.status}
-                            </button>
+                    <th scope="col">Read</th>
+                    {out.fields.map((path) => (
+                      <th key={path} scope="col">
+                        {path}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {out.documents.map((doc) => {
+                    const values = results?.[doc.id] ?? NONE;
+                    return (
+                      <tr key={doc.id} data-status={doc.status ?? "waiting"}>
+                        <th scope="row" className="stay">
+                          <span className="docname">{doc.name}</span>
+                        </th>
+                        <td
+                          className="grid-state"
+                          data-tone={doc.status === "failed" ? "bad" : undefined}
+                        >
+                          {documentState(row, doc)}
+                          {doc.status === "done" && typeof doc.seconds === "number" ? (
+                            <span className="quiet"> in {formatSeconds(doc.seconds)}</span>
                           ) : null}
                         </td>
-                      );
-                    })}
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </SideScroll>
+                        {out.fields.map((path) => {
+                          const value = values.find((f) => f.path === path);
+                          const here = open?.document === doc.id && fieldOf(open.field) === path;
+                          return (
+                            <td key={path}>
+                              {value ? (
+                                <button
+                                  type="button"
+                                  className="cellbutton"
+                                  data-cell={`${doc.id}:${path}`}
+                                  data-tone={TONE[value.status]}
+                                  aria-pressed={here}
+                                  aria-label={`${doc.name}, ${path}: ${shownValue(value) || "no value"}, ${value.status}`}
+                                  title={
+                                    value.status === "extracted"
+                                      ? undefined
+                                      : value.message || value.status
+                                  }
+                                  onClick={() => select(doc, path, value)}
+                                >
+                                  {MARK[TONE[value.status]] !== "" ? (
+                                    <span className="cellmark" aria-hidden="true">
+                                      {MARK[TONE[value.status]]}
+                                    </span>
+                                  ) : null}
+                                  {shownValue(value) || value.status}
+                                </button>
+                              ) : null}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </SideScroll>
 
-        {group && openDocument ? (
-          <section className="run-detail" aria-label="The open field">
-            <h2>
-              {group.field.path} <span className="quiet">in {openDocument.name}</span>
-            </h2>
-            <ul className="fields">
-              <FieldItem
-                group={group}
-                selected={open?.field ?? null}
-                onSelect={(path) =>
-                  select(
-                    openDocument,
-                    path,
-                    read.find((f) => f.path === path),
-                  )
-                }
-              />
-            </ul>
-          </section>
-        ) : null}
+            {group && openDocument ? (
+              <section className="run-detail" aria-label="The open field">
+                <h2>
+                  {group.field.path} <span className="quiet">in {openDocument.name}</span>
+                </h2>
+                <ul className="fields">
+                  <FieldItem
+                    group={group}
+                    selected={open?.field ?? null}
+                    onSelect={(path) =>
+                      select(
+                        openDocument,
+                        path,
+                        read.find((f) => f.path === path),
+                      )
+                    }
+                  />
+                </ul>
+              </section>
+            ) : null}
 
-        <details className="run-spec">
-          <summary>The spec as it was run</summary>
-          <pre>{out.spec_text}</pre>
-        </details>
+            <details className="run-spec">
+              <summary>The spec as it was run</summary>
+              <pre>{out.spec_text}</pre>
+            </details>
+          </>
+        )}
       </section>
 
       <DocumentPages
@@ -445,7 +583,11 @@ export function Run({ run: id, document, field }: Props) {
         name={openDocument?.name ?? ""}
         boxes={boxes}
         target={target}
-        hint="Choose a cell of the table to see the page and the box its value was read from."
+        hint={
+          isRef
+            ? "Choose a check in the table to see the page and the box the extracted value was read from."
+            : "Choose a cell of the table to see the page and the box its value was read from."
+        }
         onBack={toCell}
       />
     </div>

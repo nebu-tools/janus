@@ -8,10 +8,12 @@ import { formatSeconds } from "../lib/format.ts";
 import { useLiveRun } from "../lib/liveRun.ts";
 import { countsSaid, going, runState, specNamed, startedAt, STATUSES } from "../lib/runs.ts";
 import { useShortcuts } from "../lib/shortcuts.tsx";
+import { Dialog } from "../ui/Dialog.tsx";
 import { Failure, Old } from "../ui/Failure.tsx";
 import { Link, useNav } from "../ui/nav.tsx";
 import { SideScroll } from "../ui/SideScroll.tsx";
 import { TONE } from "./Fields.tsx";
+import { StartRun } from "./StartRun.tsx";
 
 export function Runs() {
   const announce = useAnnounce();
@@ -24,7 +26,8 @@ export function Runs() {
   const rows = list.shown?.output ?? null;
   const [chosen, setChosen] = useState<readonly string[]>([]);
   const [asking, setAsking] = useState<string | null>(null);
-  // Why the last stop or removal of a run failed, by run.
+  const [startOpen, setStartOpen] = useState(false);
+  // Why the last stop, continue or removal of a run failed, by run.
   const [failed, setFailed] = useState<ReadonlyMap<string, string>>(new Map());
   const table = useRef<HTMLTableElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -71,6 +74,17 @@ export function Runs() {
       again();
     } catch (e) {
       fail(row.id, `Not stopped: ${message(e)}`);
+    }
+  };
+
+  const resume = async (row: RunRow) => {
+    fail(row.id, null);
+    try {
+      await api.resumeRun(row.id);
+      announce(`Continuing the run of ${specNamed(row)}`);
+      again();
+    } catch (e) {
+      fail(row.id, `Not continued: ${message(e)}`);
     }
   };
 
@@ -140,6 +154,9 @@ export function Runs() {
             Compare the two chosen
           </button>
         )}
+        <button type="button" className="button primary" onClick={() => setStartOpen(true)}>
+          New run
+        </button>
       </div>
       {error !== null ? (
         <Failure
@@ -161,9 +178,13 @@ export function Runs() {
           <h2>No runs yet</h2>
           <p>
             A run reads one spec from one or more documents and keeps every value with its page and
-            box. Open a document, write its spec, and choose Run on documents.
+            box. Start one with a saved spec, or open a document, write its spec, and choose Run on
+            documents.
           </p>
-          <p>
+          <p className="empty-actions">
+            <button type="button" className="button primary" onClick={() => setStartOpen(true)}>
+              Start a run
+            </button>
             <Link to={{ screen: "documents" }}>Go to the documents</Link>
           </p>
         </div>
@@ -261,6 +282,15 @@ export function Runs() {
                       >
                         Stop
                       </button>
+                    ) : row.status === "stopped" && row.ended < row.total ? (
+                      <button
+                        type="button"
+                        className="button"
+                        aria-label={`Continue the run of ${specNamed(row)} started ${startedAt(row)}`}
+                        onClick={() => void resume(row)}
+                      >
+                        Continue
+                      </button>
                     ) : null}
                     {asking === row.id ? (
                       <>
@@ -317,6 +347,9 @@ export function Runs() {
           A run is kept, with its spec's text and every value it read, until you remove it.
         </p>
       ) : null}
+      <Dialog title="Start a run" open={startOpen} onClose={() => setStartOpen(false)}>
+        {startOpen ? <StartRun /> : null}
+      </Dialog>
     </div>
   );
 }

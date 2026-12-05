@@ -24,6 +24,7 @@ export function Documents() {
   const [problems, setProblems] = useState<readonly string[]>([]);
   const [unremoved, setUnremoved] = useState<ReadonlyMap<string, string>>(new Map());
   const [sending, setSending] = useState(0);
+  const [engine, setEngine] = useState<"pymupdf" | "pdfium">("pymupdf");
   const [dragging, setDragging] = useState(false);
   const chooser = useRef<HTMLInputElement>(null);
   const choose = useRef<HTMLButtonElement>(null);
@@ -65,7 +66,7 @@ export function Documents() {
     const failed: string[] = [];
     for (const file of chosen) {
       try {
-        await api.addDocument(file);
+        await api.addDocument(file, engine);
       } catch (e) {
         failed.push(`${file.name} was not added: ${message(e)}`);
       }
@@ -122,6 +123,18 @@ export function Documents() {
       <div className="documents-head">
         <h1>Documents</h1>
         <span className="quiet">{sending > 0 ? `Sending ${files(sending)}` : ""}</span>
+        <label className="engine-pick">
+          <span className="quiet">Engine</span>
+          <select
+            className="select"
+            aria-label="Reading engine"
+            value={engine}
+            onChange={(event) => setEngine(event.currentTarget.value as "pymupdf" | "pdfium")}
+          >
+            <option value="pymupdf">PyMuPDF</option>
+            <option value="pdfium">PDFium</option>
+          </select>
+        </label>
         <input
           ref={chooser}
           type="file"
