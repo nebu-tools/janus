@@ -4,7 +4,7 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 
-import { pdf, ready } from "./examples.ts";
+import { noRuns, pdf, ran, ready, runUrl } from "./examples.ts";
 import { breakRequests, FAILURES, opacity, said, write } from "./steps.ts";
 
 const NOT_A_PDF = {
@@ -384,8 +384,10 @@ for (const failure of FAILURES) {
       await expect(saved(page)).toBeVisible();
       await expect(page.getByRole("textbox", { name: "Spec, in YAML" })).toContainText("mine");
 
+      // Once the spec arrives, it asks before it replaces the text that is not saved.
       await broken.mend();
       await open.click();
+      await page.getByRole("button", { name: "Open, and discard my text" }).click();
       await expect(saved(page)).toHaveCount(0);
       await expect(page.getByRole("textbox", { name: "Spec, in YAML" })).toContainText("opened");
       await request.delete(path);
@@ -413,6 +415,336 @@ for (const failure of FAILURES) {
       await broken.mend();
       await yes.click();
       await expect(row).toHaveCount(0);
+    });
+
+    test("Inspect: a pick, first and later", async ({ page, request }) => {
+      const id = await ready(request, "invoice");
+      const which = (r: { method(): string }, path: string) =>
+        r.method() === "POST" && path.endsWith("/pick");
+      const broken = await breakRequests(page, failure, which);
+      await page.goto(`/d/${id}`);
+      const side = page.getByRole("region", { name: "What Janus read" });
+      await side.getByRole("checkbox", { name: "Words" }).check();
+      const panel = page.getByRole("region", { name: "Locate" });
+      const alert = panel.getByTestId("locate-failure");
+
+      // The first pick fails: the alert, no "Looking for locators", nothing offered.
+      await page.getByRole("option", { name: "Word: £391.20", exact: true }).click();
+      await broken.shown();
+      await expect(alert).toHaveRole("alert");
+      await expect(alert.locator("p")).toHaveText(
+        `The locators could not be found: ${said(failure)}`,
+      );
+      await expect(panel).not.toContainText("Looking for locators.");
+      await expect(panel.locator(".offer")).toHaveCount(0);
+
+      await broken.mend();
+      await alert.getByRole("button", { name: "Try again" }).click();
+      await expect(panel.locator(".offer")).toHaveCount(2);
+      await expect(alert).toHaveCount(0);
+      await expect(panel.locator(".locate-body")).toHaveAttribute("data-stale", "false");
+
+      // A later pick fails: the locators of the earlier pick stay, dimmed, and are called old.
+      const again = await breakRequests(page, failure, which);
+      await page.getByRole("option", { name: "Word: LC-2026-0318", exact: true }).click();
+      await again.shown();
+      await expect(alert.locator("p")).toHaveText(
+        `The locators could not be found: ${said(failure)}`,
+      );
+      const body = panel.locator(".locate-body");
+      await expect(body).toHaveAttribute("data-stale", "true");
+      expect(await opacity(body)).toBeLessThan(0.8);
+      await expect(panel.getByTestId("old-locators")).toHaveText(
+        "These locators are for the earlier pick.",
+      );
+      await expect(panel.locator(".offer")).toHaveCount(2);
+      // What is offered there is for the earlier pick, so it cannot be copied as this one's.
+      await expect(panel.getByRole("button", { name: /^Copy the locator/ }).first()).toBeDisabled();
+    });
+
+    test("Spec editor: the boxes to pick from", async ({ page, request }) => {
+      const id = await ready(request, "invoice");
+      const broken = await breakRequests(page, failure, (_, path) => /\/pages\/\d+$/.test(path));
+      await page.goto(`/d/${id}/spec`);
+      await broken.shown();
+      const tools = page.getByRole("group", { name: "Pick on the page" });
+      const alert = tools.getByTestId("layout-failure");
+      await expect(alert).toHaveRole("alert");
+      await expect(alert.locator("p")).toHaveText(
+        `The boxes of page 1 could not be loaded: ${said(failure)}`,
+      );
+      await tools.getByRole("checkbox", { name: "Words" }).check();
+      await expect(page.locator('[data-box^="pick:word"]')).toHaveCount(0);
+
+      await broken.mend();
+      await alert.getByRole("button", { name: "Load them again" }).click();
+      await expect(page.locator('[data-box^="pick:word"]').first()).toBeVisible();
+      await expect(alert).toHaveCount(0);
+    });
+
+    test("Starting a run: the documents and the start", async ({ page, request }) => {
+      const id = await ready(request, "invoice");
+      // The screen asks for the documents too, to open this one. Only the dialog's request,
+      // made once the screen is open, fails.
+      let inDialog = false;
+      const broken = await breakRequests(
+        page,
+        failure,
+        (r, path) => inDialog && r.method() === "GET" && path === "/api/documents",
+      );
+      await page.goto(`/d/${id}/spec`);
+      await write(page, ONE_FIELD("to run"));
+      await expect(page.getByRole("region", { name: "Results" })).toContainText(
+        "1 field extracted",
+      );
+      inDialog = true;
+      await page.getByRole("button", { name: "Run on documents" }).click();
+      await broken.shown();
+      const dialog = page.getByRole("dialog", { name: "Run on documents" });
+      const alert = dialog.getByTestId("run-documents-failure");
+      await expect(alert).toHaveRole("alert");
+      await expect(alert.locator("p")).toHaveText(
+        `The documents could not be loaded: ${said(failure)}`,
+      );
+      await expect(dialog).not.toContainText("Loading the documents.");
+      const start = dialog.getByRole("button", { name: "Start the run" });
+      await expect(start).toBeDisabled();
+
+      await broken.mend();
+      await alert.getByRole("button", { name: "Try again" }).click();
+      await expect(dialog.getByRole("checkbox", { name: /^invoice\.pdf/ })).toBeChecked();
+      await expect(alert).toHaveCount(0);
+
+      // The start itself fails: the dialog stays, and says so beside its button.
+      const again = await breakRequests(
+        page,
+        failure,
+        (r, path) => r.method() === "POST" && path === "/api/runs",
+      );
+      await start.click();
+      await again.shown();
+      const failed = dialog.getByTestId("start-failure");
+      await expect(failed).toHaveRole("alert");
+      await expect(failed.locator("p")).toHaveText(`The run was not started: ${said(failure)}`);
+      await expect(page).toHaveURL(new RegExp(`/d/${id}/spec$`));
+      await expect(start).toBeEnabled();
+
+      await again.mend();
+      await start.click();
+      await expect(page).toHaveURL(/\/runs\/[0-9a-f]{64}$/);
+    });
+
+    test("Runs: the list, first and later", async ({ page, request }) => {
+      const id = await ready(request, "invoice");
+      await noRuns(request);
+      await ran(request, ONE_FIELD("first"), [id], "Matrix first");
+      await ran(request, ONE_FIELD("second"), [id], "Matrix second");
+      const which = (r: { method(): string }, path: string) =>
+        r.method() === "GET" && path === "/api/runs";
+      const broken = await breakRequests(page, failure, which);
+      await page.goto("/runs");
+      await broken.shown();
+      const alert = page.getByTestId("runs-failure");
+      await expect(alert).toHaveRole("alert");
+      await expect(alert.locator("p")).toHaveText(`The runs could not be loaded: ${said(failure)}`);
+      await expect(page.getByText("Loading the runs.")).toHaveCount(0);
+      await expect(page.getByRole("table")).toHaveCount(0);
+
+      await broken.mend();
+      await alert.getByRole("button", { name: "Try again" }).click();
+      const table = page.getByRole("table");
+      await expect(table.getByRole("row")).toHaveCount(3);
+      await expect(alert).toHaveCount(0);
+      await expect(table).toHaveAttribute("data-stale", "false");
+
+      // A later failure: removing a run asks for the list again. The rows stay, dimmed, and
+      // are called old.
+      const again = await breakRequests(page, failure, which);
+      await table.getByRole("button", { name: /^Remove the run of Matrix second/ }).click();
+      await table.getByRole("button", { name: /^Yes, remove the run/ }).click();
+      await again.shown();
+      await expect(alert.locator("p")).toHaveText(`The runs could not be loaded: ${said(failure)}`);
+      await expect(table).toHaveAttribute("data-stale", "true");
+      expect(await opacity(table)).toBeLessThan(0.8);
+      await expect(page.getByTestId("old-runs")).toHaveText(
+        "This list is from before the failure.",
+      );
+    });
+
+    test("Runs: removing a run", async ({ page, request }) => {
+      const id = await ready(request, "invoice");
+      await noRuns(request);
+      await ran(request, ONE_FIELD("to remove"), [id], "Matrix remove");
+      const broken = await breakRequests(page, failure, (r) => r.method() === "DELETE");
+      await page.goto("/runs");
+      const row = page.getByRole("row", { name: /Matrix remove/ });
+      await row.getByRole("button", { name: /^Remove the run of Matrix remove/ }).click();
+      const yes = row.getByRole("button", { name: /^Yes, remove the run/ });
+      await yes.click();
+      await broken.shown();
+      await expect(row.getByRole("alert")).toHaveText(`Not removed: ${said(failure)}`);
+      await expect(row).toContainText("Done");
+
+      await broken.mend();
+      await yes.click();
+      await expect(row).toHaveCount(0);
+    });
+
+    test("Runs: stopping a run", async ({ page, request }) => {
+      const id = await ready(request, "invoice");
+      await noRuns(request);
+      const run = await ran(request, ONE_FIELD("to stop"), [id], "Matrix stop");
+      // A run that is going, as the server would list it: the answers are written here.
+      const rows = (await (await request.get("/api/runs")).json()) as { status: string }[];
+      let status = "running";
+      await page.route("**/api/runs", (route) =>
+        route.fulfill({ json: rows.map((row) => ({ ...row, status })) }),
+      );
+      const broken = await breakRequests(
+        page,
+        failure,
+        (r, path) => r.method() === "POST" && path === `/api/runs/${run}/stop`,
+      );
+      await page.goto("/runs");
+      const row = page.getByRole("row", { name: /Matrix stop/ });
+      const stop = row.getByRole("button", { name: /^Stop the run of Matrix stop/ });
+      await stop.click();
+      await broken.shown();
+      await expect(row.getByRole("alert")).toHaveText(`Not stopped: ${said(failure)}`);
+      await expect(row).toContainText("Running");
+
+      await broken.mend();
+      await page.route(`**/api/runs/${run}/stop`, (route) => {
+        status = "stopped";
+        return route.fulfill({ json: { ...rows[0], status } });
+      });
+      await stop.click();
+      await expect(row).toContainText("Stopped after 1 of 1 document");
+      await expect(row.getByRole("alert")).toHaveCount(0);
+      await expect(stop).toHaveCount(0);
+    });
+
+    test("Run: the run, first and later", async ({ page, request }) => {
+      const id = await ready(request, "invoice");
+      const run = await ran(request, ONE_FIELD("to open"), [id], "Matrix open");
+      // Shown as going, so that the screen asks for it again and again.
+      const real = (await (await request.get(`/api/runs/${run}`)).json()) as { run: object };
+      await page.route(runUrl(run), (route) =>
+        route.fulfill({ json: { ...real, run: { ...real.run, status: "running" } } }),
+      );
+      const which = (r: { method(): string }, path: string) =>
+        r.method() === "GET" && path === `/api/runs/${run}`;
+      const broken = await breakRequests(page, failure, which);
+      await page.goto(`/runs/${run}`);
+      await broken.shown();
+      const alert = page.getByTestId("run-load-failure");
+      await expect(alert).toHaveRole("alert");
+      await expect(alert.locator("p")).toHaveText(`The run could not be loaded: ${said(failure)}`);
+      await expect(page.getByText("Opening the run.")).toHaveCount(0);
+
+      await broken.mend();
+      await alert.getByRole("button", { name: "Try again" }).click();
+      const table = page.getByRole("table");
+      await expect(table).toContainText("LC-2026-0318");
+      await expect(alert).toHaveCount(0);
+      await expect(table).toHaveAttribute("data-stale", "false");
+
+      // A later failure, while the run is going: the table stays, dimmed, and is called old.
+      const again = await breakRequests(page, failure, which);
+      await again.shown();
+      await expect(alert.locator("p")).toHaveText(
+        `The run could not be loaded again: ${said(failure)}`,
+      );
+      await expect(table).toHaveAttribute("data-stale", "true");
+      expect(await opacity(table)).toBeLessThan(0.8);
+      await expect(page.getByTestId("old-run")).toHaveText(
+        "This table is from before the failure.",
+      );
+      await expect(table).toContainText("LC-2026-0318");
+    });
+
+    test("Run: stopping, exporting and removing", async ({ page, request }) => {
+      const id = await ready(request, "invoice");
+      const run = await ran(request, ONE_FIELD("to act on"), [id], "Matrix act");
+      const real = (await (await request.get(`/api/runs/${run}`)).json()) as { run: object };
+      await page.route(runUrl(run), (route) =>
+        route.request().method() === "GET"
+          ? route.fulfill({ json: { ...real, run: { ...real.run, status: "running" } } })
+          : route.fallback(),
+      );
+      const broken = await breakRequests(
+        page,
+        failure,
+        (r, path) => path.endsWith("/stop") || path.endsWith("/export") || r.method() === "DELETE",
+      );
+      await page.goto(`/runs/${run}`);
+      const alert = page.getByTestId("run-action-failure");
+
+      await page.getByRole("button", { name: "Stop the run" }).click();
+      await broken.shown();
+      await expect(alert).toHaveRole("alert");
+      await expect(alert).toHaveText(`The run was not stopped: ${said(failure)}`);
+
+      await page.getByRole("button", { name: "Export CSV" }).click();
+      await broken.shown();
+      await expect(alert).toHaveText(`The run was not exported: ${said(failure)}`);
+
+      await page.getByRole("button", { name: "Remove the run" }).click();
+      await page.getByRole("button", { name: "Remove", exact: true }).click();
+      await broken.shown();
+      await expect(alert).toHaveText(`The run was not removed: ${said(failure)}`);
+      await expect(page).toHaveURL(new RegExp(`/runs/${run}$`));
+      await expect(page.getByRole("table")).toContainText("LC-2026-0318");
+
+      // Once the server answers, the next action ends the alert.
+      await broken.mend();
+      const file = page.waitForEvent("download");
+      await page.getByRole("button", { name: "Export JSON" }).click();
+      expect((await file).suggestedFilename()).toContain("janus-run-");
+      await expect(alert).toHaveCount(0);
+    });
+
+    test("Run: the pages of a document", async ({ page, request }) => {
+      const id = await ready(request, "invoice");
+      const run = await ran(request, ONE_FIELD("to show"), [id], "Matrix pages");
+      const broken = await breakRequests(page, failure, (_, path) => path.endsWith("/inspect"));
+      await page.goto(`/runs/${run}?doc=${id}&field=number`);
+      await broken.shown();
+      const alert = page.getByTestId("pages-failure");
+      await expect(alert).toHaveRole("alert");
+      await expect(alert.locator("p")).toHaveText(
+        `The pages of invoice.pdf could not be loaded: ${said(failure)}`,
+      );
+      await expect(page.getByText("Opening invoice.pdf.")).toHaveCount(0);
+      // The table is not what failed. It stays as it is.
+      await expect(page.getByRole("table")).toHaveAttribute("data-stale", "false");
+
+      await broken.mend();
+      await alert.getByRole("button", { name: "Try again" }).click();
+      await expect(page.getByRole("option", { name: /^Field number: LC-2026-0318/ })).toBeVisible();
+      await expect(alert).toHaveCount(0);
+    });
+
+    test("Compare: the comparison", async ({ page, request }) => {
+      const id = await ready(request, "invoice");
+      const a = await ran(request, ONE_FIELD("side a"), [id], "Matrix A");
+      const b = await ran(request, ONE_FIELD("side b"), [id], "Matrix B");
+      const broken = await breakRequests(page, failure, (_, path) =>
+        path.startsWith("/api/compare/"),
+      );
+      await page.goto(`/compare/${a}/${b}`);
+      await broken.shown();
+      const alert = page.getByTestId("compare-failure");
+      await expect(alert).toHaveRole("alert");
+      await expect(alert.locator("p")).toHaveText(
+        `The two runs could not be compared: ${said(failure)}`,
+      );
+      await expect(page.getByText("Comparing the two runs.")).toHaveCount(0);
+
+      await broken.mend();
+      await alert.getByRole("button", { name: "Try again" }).click();
+      await expect(page.getByTestId("compare-summary")).toHaveText("The one cell is the same.");
+      await expect(alert).toHaveCount(0);
     });
   });
 }

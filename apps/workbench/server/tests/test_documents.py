@@ -517,6 +517,7 @@ def test_the_name_sent_with_a_file_is_shown_and_never_becomes_a_path(
         "order",
         "incoming",
         "specs",
+        "runs",
         "documents",
         f"documents/{row['id']}",
         f"documents/{row['id']}/document.pdf",

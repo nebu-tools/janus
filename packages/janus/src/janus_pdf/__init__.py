@@ -8,6 +8,7 @@
     extraction.data                                   # {"total": {"amount": "627.00", ...}}
     janus_pdf.compare(extraction, reference)          # checks against data typed elsewhere
     janus_pdf.inspect(layer, find="Total due")        # the layer as the locators see it
+    janus_pdf.pick(layer, 1, (500, 320, 545, 340))    # what a box holds, and locators for it
 
 The document layer underneath:
 
@@ -54,6 +55,7 @@ from janus_pdf.document import (
 )
 from janus_pdf.extract import Extraction, FieldResult, Proposal, Proposer, extract
 from janus_pdf.inspect import Inspection, inspect
+from janus_pdf.pick import Offer, Pick, Related, pick
 from janus_pdf.spec import Spec, SpecError
 from janus_pdf.spec import load as load_spec
 from janus_pdf.values import ParseError, ValueType, parse
@@ -72,14 +74,17 @@ __all__ = [
     "Layer",
     "Line",
     "NotAPdf",
+    "Offer",
     "Page",
     "ParseError",
     "Parser",
     "ParserRecipe",
     "PdfiumParser",
+    "Pick",
     "Proposal",
     "Proposer",
     "PyMuPDFParser",
+    "Related",
     "Resolution",
     "Rule",
     "Span",
@@ -99,6 +104,7 @@ __all__ = [
     "make_anchor",
     "page_count",
     "parse",
+    "pick",
     "read",
     "render_png",
     "resolve",

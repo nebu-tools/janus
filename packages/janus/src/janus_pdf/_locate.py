@@ -1010,7 +1010,11 @@ def _split(
     """The printed rows of `page`, and, given the table's columns, the rows left out of them as
     possible running heads and feet: rows printed wholly in such lines that leave a column
     empty. A row that fills every column is a record, wherever it stands."""
-    rows = _visual_rows(view, view.words_on(page))
+    # The printed rows depend on no spec: they are worked out once for a view and a page.
+    rows = view.memo.get(("rows", page))
+    if rows is None:
+        rows = view.memo[("rows", page)] = _visual_rows(view, view.words_on(page))
+    rows = list(rows)
     if cols is None:
         return rows, []
     spans = [(ln.start, ln.end) for ln in _furniture(view, page, loc)]
@@ -1032,7 +1036,15 @@ def _page_rows(view: View, page: int, loc: Records, cols: _Columns | None) -> li
 def _layout_units(view: View, row: _Printed) -> tuple[_Unit, ...]:
     """The cells of a printed row outside the ruled tables: the words each printed line of the
     layer holds in it, left to right. Where one line ends and the next begins is the layer's
-    own; Janus measures no gap."""
+    own; Janus measures no gap. A row's cells depend on no spec, so they are worked out once for a
+    view; a row is known by its first word."""
+    key = ("units", row[0][0].start)
+    if key not in view.memo:
+        view.memo[key] = _units_of(view, row)
+    return view.memo[key]
+
+
+def _units_of(view: View, row: _Printed) -> tuple[_Unit, ...]:
     lines: dict[int, list[Word]] = {}
     for w, _ in row:
         if view.cell_at(w.start) is None:

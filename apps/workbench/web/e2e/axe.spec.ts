@@ -3,7 +3,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 
-import { ready, spec } from "./examples.ts";
+import { ran, ready, spec } from "./examples.ts";
 import { write } from "./steps.ts";
 
 const OLD = '[data-stale="true"]';
@@ -107,6 +107,130 @@ for (const theme of ["light", "dark"] as const) {
       await dialog.getByRole("button", { name: `Delete ${name}` }).click();
       await scan(page);
       await request.delete(`/api/specs/${encodeURIComponent(name)}`);
+    });
+
+    test("Inspect, with a pick and its locators", async ({ page, request }) => {
+      const id = await ready(request, "invoice");
+      await page.goto(`/d/${id}`);
+      const side = page.getByRole("region", { name: "What Janus read" });
+      await side.getByRole("checkbox", { name: "Words" }).check();
+      await page.getByRole("option", { name: "Word: Street", exact: true }).click();
+      const panel = page.getByRole("region", { name: "Locate" });
+      await expect(panel.locator(".offer")).toHaveCount(1);
+      await expect(panel.locator(".related-pick")).toHaveCount(1);
+      await scan(page);
+      await panel.locator(".related-pick").click();
+      await expect(panel.locator(".offer")).toHaveCount(2);
+      await panel.getByRole("button", { name: /^Copy the locator: the value/ }).click();
+      await scan(page);
+
+      // A pick that failed, over the locators of the earlier one.
+      await page.route("**/pick", (route) => route.abort("connectionrefused"));
+      await page.getByRole("option", { name: "Word: INVOICE", exact: true }).click();
+      await expect(panel.getByTestId("locate-failure")).toBeVisible();
+      await scan(page);
+    });
+
+    test("Spec editor, with a pick, the question and the run dialog", async ({ page, request }) => {
+      const id = await ready(request, "invoice");
+      const name = `Scan ask ${theme}`;
+      await request.put(`/api/specs/${encodeURIComponent(name)}`, {
+        data: { text: spec("invoice") },
+      });
+      await page.goto(`/d/${id}/spec`);
+      await page.evaluate(() => localStorage.clear());
+      await page.reload();
+      await write(page, "fields:\n  total:");
+      const tools = page.getByRole("group", { name: "Pick on the page" });
+      await tools.getByRole("checkbox", { name: "Words" }).check();
+      await page.getByRole("option", { name: "Word: £391.20", exact: true }).click();
+      const panel = page.getByRole("region", { name: "Locate" });
+      await panel
+        .getByRole("button", { name: /^Insert into the field under the cursor: the value/ })
+        .click();
+      await expect(page.getByRole("region", { name: "Results" })).toContainText(
+        "1 field extracted",
+      );
+      await scan(page);
+
+      // A locator that could not be inserted, said beside it.
+      await page.getByRole("textbox", { name: "Spec, in YAML" }).click();
+      await page.keyboard.press("ControlOrMeta+Home");
+      await panel
+        .getByRole("button", { name: /^Insert into the field under the cursor: the value/ })
+        .click();
+      await expect(panel.getByRole("alert")).toBeVisible();
+      await scan(page);
+
+      // The question before a saved spec replaces unsaved text, and the drafts it leaves.
+      await page.getByRole("button", { name: "Saved specs" }).click();
+      const dialog = page.getByRole("dialog", { name: "Saved specs" });
+      await dialog.getByRole("button", { name: `Open ${name}` }).click();
+      await expect(page.getByTestId("ask-unsaved")).toBeVisible();
+      await scan(page);
+      await page.getByRole("button", { name: "Open, and keep my text as a draft" }).click();
+      await page.getByRole("button", { name: "Saved specs" }).click();
+      await expect(dialog.getByTestId("kept-draft")).toHaveCount(1);
+      await scan(page);
+      await page.keyboard.press("Escape");
+
+      await page.getByRole("button", { name: "Run on documents" }).click();
+      await expect(
+        page.getByRole("dialog", { name: "Run on documents" }).getByRole("checkbox").first(),
+      ).toBeVisible();
+      await scan(page);
+      await request.delete(`/api/specs/${encodeURIComponent(name)}`);
+    });
+
+    test("Runs, a run and a comparison", async ({ page, request }) => {
+      const invoice = await ready(request, "invoice");
+      const order = await ready(request, "purchase-order");
+      const a = await ran(request, spec("invoice"), [invoice, order], `Scan A ${theme}`);
+      const b = await ran(
+        request,
+        spec("invoice").replace("label: Customer", "label: Custmer").replace("type: date }", "}"),
+        [invoice],
+        `Scan B ${theme}`,
+      );
+      await page.goto("/runs");
+      const table = page.getByRole("table", { name: /^Runs/ });
+      await expect(table).toContainText(`Scan A ${theme}`);
+      await table.getByRole("checkbox").nth(0).check();
+      await table.getByRole("checkbox").nth(1).check();
+      await table
+        .getByRole("button", { name: /^Remove the run/ })
+        .first()
+        .click();
+      await scan(page);
+
+      // A run with a records field open, and its box on the page.
+      await page.goto(`/runs/${a}?doc=${invoice}&field=lines%2F1%2Fqty`);
+      await expect(page.getByRole("option", { name: /^Field lines\/1\/qty/ })).toBeVisible();
+      await page.getByRole("button", { name: "Remove the run" }).click();
+      await scan(page);
+
+      // A comparison with a cell open and both readings on the page.
+      await page.goto(`/compare/${a}/${b}?doc=${invoice}&field=date`);
+      await expect(page.getByRole("option", { name: /^Run B, date/ })).toBeVisible();
+      await scan(page);
+      await page.getByRole("checkbox", { name: "Changed only" }).check();
+      await scan(page);
+
+      await page.getByRole("button", { name: "Keyboard shortcuts" }).click();
+      await expect(page.getByRole("dialog", { name: "Keyboard shortcuts" })).toBeVisible();
+      await scan(page);
+    });
+
+    test("Runs, with none and with a failure", async ({ page }) => {
+      await page.route("**/api/runs", (route) => route.fulfill({ json: [] }));
+      await page.goto("/runs");
+      await expect(page.getByRole("heading", { name: "No runs yet" })).toBeVisible();
+      await scan(page);
+      await page.unroute("**/api/runs");
+      await page.route("**/api/runs", (route) => route.abort("connectionrefused"));
+      await page.reload();
+      await expect(page.getByTestId("runs-failure")).toBeVisible();
+      await scan(page);
     });
   });
 }

@@ -16,7 +16,7 @@ its type, Janus gives no value and says why.
 | --- | --- |
 | The library `janus_pdf` | Works. It reads PDFs that have a text layer, extracts by spec and compares with reference data. |
 | The command `janus` | Works: `inspect`, `extract` and `compare`. |
-| The workbench, a web app for writing specs against the page | Works for one document at a time: Documents, Inspect and the spec editor. See [Workbench](#workbench) for what it lacks. |
+| The workbench, a web app for writing specs against the page | Works: Documents, Inspect, the spec editor, click to locate, runs over many documents and the comparison of two runs. See [Workbench](#workbench) for what it lacks. |
 | PyPI | Not published. Install from this repository. |
 
 Scanned pages need `ocrmypdf` installed, and tables without rules in complex layouts need the
@@ -88,7 +88,7 @@ pages, and shows `inspect`.
 
 ## Workbench
 
-The workbench is a web app that runs on your own machine. It has three screens:
+The workbench is a web app that runs on your own machine. It has these screens:
 
 - Documents takes the PDFs you drop on it, reads them and lists each with its pages, tables,
   engine and read time.
@@ -96,11 +96,22 @@ The workbench is a web app that runs on your own machine. It has three screens:
   A search box lists every place a phrase is printed and whether it begins its line or cell.
 - The spec editor runs the spec against the open document as you type. Each field shows its
   status, value and message, and its boxes are drawn on the page.
+- Runs lists every run of a spec over one or more documents. A run opens as a table of its
+  documents by its fields, and a cell opens the document at the page and box the value was
+  read from. A run is kept until you remove it, and exports as CSV or JSON.
+- Compare puts two runs side by side and marks the cells that differ in status, in value, or
+  only in the place the value was read from.
+
+On Inspect and in the spec editor you can pick text on the page: click a word, a line or a
+cell, or drag over a part of the page. The Locate panel then lists the locators that find
+exactly that text, such as `{ label: Total due }`. Each one was run against the document
+before it is offered. Copy one, or insert it into the field under the cursor.
 
 Every screen works with the keyboard alone. The boxes on a page are one list: Tab enters it,
-the arrow keys move through the boxes, and Enter does what a click does. `?` lists the
-shortcuts. A request that fails says so beside the control that made it. It was checked with
-automated accessibility scans in Chromium and Firefox, and not yet with a screen reader.
+the arrow keys move through the boxes, and Enter does what a click does. Shift with the arrow
+keys widens a region. `?` lists the shortcuts. A request that fails says so beside the control
+that made it. It was checked with automated accessibility scans in Chromium and Firefox, and
+not yet with a screen reader.
 
 Start it from a clone of this repository. It needs [uv](https://docs.astral.sh/uv/), Node 26
 and [pnpm](https://pnpm.io/):
@@ -117,15 +128,19 @@ The server listens on 127.0.0.1 and has no sign-in, so anyone who can reach its 
 and delete every document. `--host` takes another loopback address, or a name whose every
 address is loopback. Any other address needs `--listen-without-auth`.
 
-Documents, page images and saved specs are files under `JANUS_DATA_DIR`, by default
+Documents, page images, saved specs and runs are files under `JANUS_DATA_DIR`, by default
 `~/.local/share/janus-workbench`. `JANUS_MAX_UPLOAD_MB` (200), `JANUS_MAX_PAGES` (2000) and
 `JANUS_READ_DEADLINE` (600 seconds) limit what one upload may cost.
 
+Unsaved text in the spec editor is kept in the browser for each document. Opening a saved
+spec over it asks first, and can keep the text as a draft. Two tabs with different text for
+one document keep both until you choose. Text the browser cannot store stays while the page
+is open, and the editor says so.
+
 The workbench does not have these yet:
 
-- Click to locate: click a word on the page and get locators proposed for it.
-- Runs: one spec over many documents.
-- Compare: checking an extraction against reference data. The command `janus compare` does it.
+- Checking a run against reference data. The command `janus compare` does it for one document.
+- Starting a run from a saved spec without opening the spec editor.
 - OCR and Docling. It reads every document with PyMuPDF, so a scanned page shows no words.
 
 ## Reference
@@ -171,7 +186,7 @@ pnpm install --frozen-lockfile
 pnpm check        # format, lint, types, unit tests, build
 pnpm generate && git diff --exit-code -- src/api   # the API types match the server
 pnpm exec playwright install --with-deps chromium firefox
-pnpm e2e          # the three screens in a browser, against the real server
+pnpm e2e          # every screen in a browser, against the real server
 ```
 
 `examples/check_readme.py` runs the commands this README and the examples README show. It fails

@@ -6,15 +6,21 @@
     documents/<document hash>/pages/           pages read so far (janus_pdf writes these)
     documents/<document hash>/layer.json       the layer, once read
     documents/<document hash>/images/<key>.png
-    specs/<hash of the text>.yaml              a saved spec
+    specs/<hash of the text>.yaml              a spec's text: a saved spec, or the spec of a run
     specs/index.json                           spec names and the hash each one points to
+    runs/<run hash>/run.json                   a run: its spec, its documents, how far it is
+    runs/<run hash>/<document hash>.json       what the run read from one document
 
 Every file name is a SHA-256 the server computed. `_checked` refuses anything else before a path
 is built, so no text from a request reaches the file system. A spec's name is a key in the
 index and never part of a path.
 
 The rows are the reading queue too: a row with status `queued` waits to be read, and `claim`
-hands out the one sent first.
+hands out the one sent first. The runs are a queue in the same way.
+
+A run is kept until it is removed. It holds its spec by the hash of the text, and a spec's text
+stays on disk while a name or a run points to it. A run's results name each document by its
+hash and hold the values, pages and boxes themselves, so they outlive the document.
 """
 
 import hashlib
@@ -87,6 +93,35 @@ class SpecRow(BaseModel):
     saved: str
 
 
+class RunDocument(BaseModel):
+    """One document of a run, and how far the run is with it."""
+
+    id: str  # the SHA-256 of the PDF
+    name: str  # as the document was named when the run started
+    status: Literal["waiting", "running", "done", "failed"] = "waiting"
+    error: str | None = None  # why it failed
+    layer: str | None = None  # the layer the values were read from
+    seconds: float | None = None  # how long the extraction took
+    counts: dict[str, int] = {}  # the spec's fields by status
+    rev: int = 0  # the run's `rev` when this document last changed
+
+
+class StoredRun(BaseModel):
+    """One run of one spec over one or more documents, as it is kept."""
+
+    id: str
+    order: int  # larger for a later run; the list is sorted by it, the queue too
+    started: str
+    spec: str  # the SHA-256 of the spec's text
+    spec_name: str
+    status: Literal["queued", "running", "done", "stopped"] = "queued"
+    fields: list[str] = []  # the spec's fields, in the spec's order
+    documents: list[RunDocument]
+    seconds: float = 0.0  # the extraction time of the documents done, added up
+    counts: dict[str, int] = {}  # the spec's fields by status, over the documents done
+    rev: int = 0  # one more for each change to a document, so a client can ask for what is new
+
+
 class Store:
     """The files, and the rows in memory. Every change to a row holds one lock."""
 
@@ -94,8 +129,9 @@ class Store:
         self.root = root
         self.documents = root / "documents"
         self._specs = root / "specs"
+        self._runs_dir = root / "runs"
         self.incoming = root / "incoming"
-        for directory in (self.documents, self._specs):
+        for directory in (self.documents, self._specs, self._runs_dir):
             directory.mkdir(parents=True, exist_ok=True)
         shutil.rmtree(self.incoming, ignore_errors=True)  # uploads cut off by a stop
         self.incoming.mkdir()
@@ -116,7 +152,31 @@ class Store:
             stored = int((root / "order").read_text())
         except (OSError, ValueError):
             stored = 0
-        self._next = max([stored, *(r.order + 1 for r in self._rows.values())])
+        self._runs: dict[str, StoredRun] = {}
+        for directory in self._runs_dir.iterdir():
+            run = self._load_run(directory)
+            if run is None:
+                shutil.rmtree(directory, ignore_errors=True)  # a run cut off as it was made
+                continue
+            if run.status == "running":
+                # Cut off by a stop of the server. It goes on with the documents not yet done.
+                rev = run.rev + 1
+                waiting = [
+                    d.model_copy(update={"status": "waiting", "rev": rev})
+                    if d.status == "running"
+                    else d
+                    for d in run.documents
+                ]
+                run = run.model_copy(update={"status": "queued", "documents": waiting, "rev": rev})
+                self._save_run(run)
+            self._runs[run.id] = run
+        self._next = max(
+            [
+                stored,
+                *(r.order + 1 for r in self._rows.values()),
+                *(r.order + 1 for r in self._runs.values()),
+            ]
+        )
         self.layer = lru_cache(maxsize=3)(self._load_layer)
 
     @staticmethod
@@ -184,12 +244,16 @@ class Store:
             directory = self._dir(document)
             directory.mkdir(exist_ok=True)
             upload.replace(self.pdf(document))
-            order = self._next
-            self._next += 1
-            _write(self.root / "order", str(self._next).encode())
-            row = DocumentRow(id=document, order=order, name=name, size=size, added=_now())
+            row = DocumentRow(id=document, order=self._order(), name=name, size=size, added=_now())
             self._save(row)
             return row
+
+    def _order(self) -> int:
+        """The next order key. It is written down before it is used, so none is given twice."""
+        order = self._next
+        self._next += 1
+        _write(self.root / "order", str(self._next).encode())
+        return order
 
     def claim(self) -> str | None:
         """Mark the queued document sent first as `reading` and return it, or None."""
@@ -285,7 +349,130 @@ class Store:
         """Write the index, then delete spec texts no name points to any more."""
         body = {name: {"hash": s.hash, "saved": s.saved} for name, s in index.items()}
         _write(self._specs / "index.json", json.dumps(body, indent=2).encode())
-        kept = {s.hash for s in index.values()}
+        self._sweep_specs(index)
+
+    def _sweep_specs(self, index: dict[str, SpecRow]) -> None:
+        """Delete the spec texts that no name and no run points to."""
+        kept = {s.hash for s in index.values()} | {r.spec for r in self._runs.values()}
         for path in self._specs.glob("*.yaml"):
             if path.stem not in kept:
                 path.unlink()
+
+    def text_of_spec(self, digest: str) -> str:
+        """The spec text with this hash."""
+        try:
+            return (self._specs / f"{_checked(digest)}.yaml").read_text()
+        except OSError:
+            raise Unknown("no such spec text") from None
+
+    # --- Runs ------------------------------------------------------------------------------------
+
+    @staticmethod
+    def _load_run(directory: Path) -> StoredRun | None:
+        try:
+            run = StoredRun.model_validate_json((directory / "run.json").read_bytes())
+        except (OSError, ValueError):
+            return None
+        return run if run.id == directory.name and _HASH.fullmatch(run.id) else None
+
+    def _run_dir(self, run: str) -> Path:
+        return self._runs_dir / _checked(run)
+
+    def _save_run(self, run: StoredRun) -> None:
+        self._runs[run.id] = run
+        _write(self._run_dir(run.id) / "run.json", run.model_dump_json().encode())
+
+    def add_run(
+        self, text: str, name: str, documents: list[DocumentRow], fields: list[str] | None = None
+    ) -> StoredRun:
+        """Keep a new run of the spec `text` over `documents`, queued. `fields` are the paths
+        of the spec's fields."""
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        with self._lock:
+            order, started = self._order(), _now()
+            run = StoredRun(
+                id=key("run", order, started, digest),
+                order=order,
+                started=started,
+                spec=digest,
+                spec_name=name,
+                fields=fields or [],
+                documents=[RunDocument(id=d.id, name=d.name) for d in documents],
+            )
+            _write(self._specs / f"{digest}.yaml", text.encode())
+            self._run_dir(run.id).mkdir()
+            self._save_run(run)
+            return run
+
+    def runs(self) -> list[StoredRun]:
+        """Every run, the last one started first."""
+        with self._lock:
+            return sorted(self._runs.values(), key=lambda r: r.order, reverse=True)
+
+    def run(self, run: str) -> StoredRun:
+        with self._lock:
+            row = self._runs.get(_checked(run))
+            if row is None:
+                raise Unknown("no such run")
+            return row
+
+    def claim_run(self) -> str | None:
+        """Mark the queued run started first as `running` and return it, or None."""
+        with self._lock:
+            queued = [r for r in self._runs.values() if r.status == "queued"]
+            if not queued:
+                return None
+            run = min(queued, key=lambda r: r.order)
+            self._save_run(run.model_copy(update={"status": "running"}))
+            return run.id
+
+    def update_run(self, run: str, **changes: object) -> StoredRun | None:
+        """Change a run. A run removed in the meantime stays removed: None."""
+        with self._lock:
+            row = self._runs.get(run)
+            if row is None:
+                return None
+            self._save_run(row.model_copy(update=changes))
+            return self._runs[run]
+
+    def update_run_document(self, run: str, document: str, **changes: object) -> StoredRun | None:
+        """Change one document of a run, and add the run's time and counts up again. The run's
+        `rev` goes up by one and the document takes it."""
+        with self._lock:
+            row = self._runs.get(run)
+            if row is None:
+                return None
+            rev = row.rev + 1
+            documents = [
+                d.model_copy(update={**changes, "rev": rev}) if d.id == document else d
+                for d in row.documents
+            ]
+            counts: dict[str, int] = {}
+            for d in documents:
+                for status, n in d.counts.items():
+                    counts[status] = counts.get(status, 0) + n
+            seconds = round(sum(d.seconds or 0.0 for d in documents), 3)
+            return self.update_run(
+                run, documents=documents, counts=counts, seconds=seconds, rev=rev
+            )
+
+    def save_result(self, run: str, document: str, data: bytes) -> None:
+        """Keep what a run read from one document. Nothing is kept for a run that was removed."""
+        with self._lock:
+            if run in self._runs:
+                _write(self._run_dir(run) / f"{_checked(document)}.json", data)
+
+    def result(self, run: str, document: str) -> bytes | None:
+        """What a run read from one document, or None when it has not read it."""
+        try:
+            return (self._run_dir(run) / f"{_checked(document)}.json").read_bytes()
+        except OSError:
+            return None
+
+    def delete_run(self, run: str) -> None:
+        """Remove a run and what it read. Its spec text goes when nothing else points to it."""
+        with self._lock:
+            if self._runs.pop(_checked(run), None) is None:
+                raise Unknown("no such run")
+            shutil.rmtree(self._run_dir(run), ignore_errors=True)
+            self._sweep_specs(self._index())

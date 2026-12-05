@@ -13,6 +13,7 @@ import re
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator
 from statistics import median
+from typing import Any
 
 from rapidfuzz import fuzz, process
 
@@ -289,6 +290,8 @@ class View:
         self.numbers = tuple(p.number for p in index.layer.pages if self.on(p.number))
         on = [p for p in index.layer.pages if self.on(p.number)]
         self.end = on[-1].end if on else 0  # where the text of the field's last page ends
+        # What a locator worked out on this view that depends on no spec, kept for the next one.
+        self.memo: dict[tuple[str, int], Any] = {}
 
     def on(self, page: int) -> bool:
         """Whether the field may look on `page`."""

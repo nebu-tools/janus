@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
 
 import { ready, spec } from "./examples.ts";
 import { write } from "./steps.ts";
@@ -35,7 +36,9 @@ test("a spec that does not load is marked on its line", async ({ page, request }
   const id = await ready(request, "invoice");
   await page.goto(`/d/${id}/spec`);
   await write(page, "name: Broken\nfields:\n  total: { labl: Total due }\n");
-  await expect(page.getByTestId("spec-problem")).toHaveText("Line 3: total: unknown key labl");
+  await expect(page.getByTestId("spec-problem").locator("p")).toHaveText(
+    "Line 3: total: unknown key labl",
+  );
   await expect(page.locator(".cm-lint-marker-error")).toHaveCount(1);
 
   await write(page, "name: Mended\nfields:\n  total: { label: Total due, type: money GBP }\n");
@@ -248,4 +251,92 @@ test("page boxes of an earlier text are dimmed with the list, while a run is out
   await write(page, "name: broken\nfields:\n  number: { labl: Invoice No. }\n");
   await expect(page.getByTestId("spec-problem")).toBeVisible();
   await dimmed();
+});
+
+/** The number of the editor's line that carries the error mark, counted from 1, and how many
+ * lines the editor has. */
+const marked = async (page: Page) => {
+  const lines = page.getByRole("textbox", { name: "Spec, in YAML" }).locator(".cm-line");
+  const count = await lines.count();
+  const at: number[] = [];
+  for (let i = 0; i < count; i++) {
+    if ((await lines.nth(i).locator(".cm-lintRange-error").count()) > 0) at.push(i + 1);
+  }
+  return { at, count };
+};
+
+const GOOD = "name: Lines\nfields:\n  number: { label: Invoice No. }\n";
+// [what is wrong, the text, the line the error is on]
+const BROKEN: readonly (readonly [string, string, number])[] = [
+  ["on the first line", "name: Lines: twice\nfields:\n  number: { label: Invoice No. }\n", 1],
+  [
+    "on a line in the middle",
+    "name: Lines\nfields:\n  number: { labl: Invoice No. }\n  total: { label: Total due }\n",
+    3,
+  ],
+  ["on the last line, with no line break after it", `${GOOD}  total: { label: [ }`, 4],
+  ["on the last line, with a line break after it", `${GOOD}  total: { label: [ }\n`, 4],
+  ["at the end of the text", `${GOOD}  total: [`, 4],
+  ["at the end of the text, after a line break", `${GOOD}  total: [\n`, 4],
+  ["at the end of the text, after empty lines", `${GOOD}  total: [\n\n\n`, 4],
+  ["in a text of one line", "fields: [", 1],
+];
+
+for (const [where, text, line] of BROKEN) {
+  test(`an error ${where} is named and marked on a line the editor has`, async ({
+    page,
+    request,
+  }) => {
+    const id = await ready(request, "invoice");
+    await page.goto(`/d/${id}/spec`);
+    await write(page, text);
+    const problem = page.getByTestId("spec-problem");
+    await expect(problem.locator("p")).toContainText(new RegExp(`^Line ${line}: `));
+    // The message names no other line than the one beside it.
+    expect((await problem.locator("p").innerText()).match(/line \d+/gi)).toEqual([`Line ${line}`]);
+    await expect.poll(async () => (await marked(page)).at).toEqual([line]);
+    expect(line).toBeLessThanOrEqual((await marked(page)).count);
+    await expect(problem.getByRole("button", { name: `Go to line ${line}` })).toBeVisible();
+  });
+}
+
+test("the editor shows the line an error names, and goes to it", async ({ page, request }) => {
+  const id = await ready(request, "invoice");
+  const fields = Array.from({ length: 70 }, (_, i) => `  field_${i}: { label: Label ${i} }`);
+  const long = ["name: Long", "fields:", ...fields, "  broken: { labl: Total due }", ""].join("\n");
+  await request.put("/api/specs/Long%20and%20broken", { data: { text: long } });
+  await page.goto(`/d/${id}/spec`);
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+
+  // Opened from the saved specs, the keyboard is not in the editor: the editor scrolls to the
+  // line by itself.
+  await page.getByRole("button", { name: "Saved specs" }).click();
+  await page
+    .getByRole("dialog", { name: "Saved specs" })
+    .getByRole("button", { name: "Open Long and broken" })
+    .click();
+  const editor = page.getByRole("textbox", { name: "Spec, in YAML" });
+  const problem = page.getByTestId("spec-problem");
+  await expect(problem.locator("p")).toHaveText("Line 73: broken: unknown key labl");
+  const line = editor.locator(".cm-line", { hasText: "broken: { labl" });
+  await expect(line).toBeInViewport();
+  await expect(line.locator(".cm-lintRange-error")).toBeVisible();
+
+  // While a person types elsewhere, the view stays with them. The button goes to the line.
+  await editor.click();
+  await page.keyboard.press("ControlOrMeta+Home");
+  await page.keyboard.type("# a note");
+  await page.keyboard.press("Enter");
+  await expect(problem.locator("p")).toHaveText("Line 74: broken: unknown key labl");
+  await expect(editor.locator(".cm-line", { hasText: "# a note" })).toBeInViewport();
+  await expect(line).not.toBeInViewport();
+  await problem.getByRole("button", { name: "Go to line 74" }).click();
+  await expect(line).toBeInViewport();
+  await expect(editor).toBeFocused();
+  await expect(line).toHaveClass(/cm-activeLine/);
+  // The cursor is on the line: what is typed lands there.
+  await page.keyboard.type(" # here");
+  await expect(line).toContainText("{ labl: Total due } # here");
+  await request.delete("/api/specs/Long%20and%20broken");
 });

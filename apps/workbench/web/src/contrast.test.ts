@@ -84,6 +84,8 @@ const PAIRS: readonly (readonly [string, string, number])[] = [
   ["--ink-2", "--marmalade-wash", TEXT],
   ["--ink-2", "--wash/--paper", TEXT],
   ["--ink-2", "--wash/--raised", TEXT],
+  // The hint where the pages of a run will be.
+  ["--ink-2", "--sunk", TEXT],
   // Placeholders, comments and line numbers.
   ["--ink-3", "--paper", TEXT],
   ["--ink-3", "--raised", TEXT],
@@ -199,7 +201,7 @@ describe("what is drawn on a page", () => {
   const palette = [...light].filter(([token]) => token.startsWith("--page-"));
 
   it("reads the palette, the brightness and the strength of an old box", () => {
-    expect(palette.length).toBe(9);
+    expect(palette.length).toBe(10);
     expect(brightness).toBeGreaterThan(0);
     expect(old).toBeGreaterThan(0);
     expect(dark.get("--page-hits")).toBe(light.get("--page-hits"));
@@ -226,8 +228,16 @@ describe("what is drawn on a page", () => {
     const BORDER = "#6b6455";
     const LABEL = "#f6eedc";
     // Every colour PageView.css names is one of these. A new one has to be measured here.
+    // The label of a box and the letter at its corner are LABEL on INK. The band of a region
+    // is an INK stroke with a white line around it.
     const named = new Set(pageSheet.match(/#[0-9a-f]{3,8}\b/gi));
     expect([...named].sort()).toEqual([INK, BORDER, LABEL, "#fff"].sort());
+    // A translucent colour is the page's shadow or the wash inside a band: neither is a stroke
+    // or text.
+    const veils = pageSheet.match(/rgb\([^)]*\)/g) ?? [];
+    expect(veils.sort()).toEqual(
+      ["rgb(31 28 23 / 0.08)", "rgb(40 30 10 / 0.14)", "rgb(40 30 10 / 0.1)"].sort(),
+    );
     for (const shade of [(c: Rgb) => c, dim]) {
       expect(ratio(shade(hex(INK)), shade(WHITE))).toBeGreaterThanOrEqual(TEXT);
       expect(ratio(shade(hex(LABEL)), shade(hex(INK)))).toBeGreaterThanOrEqual(TEXT);

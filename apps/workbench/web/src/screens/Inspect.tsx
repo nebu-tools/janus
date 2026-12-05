@@ -2,15 +2,17 @@
 // them, the tables with their first rows, and every place a searched phrase is printed.
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { api, message } from "../api/client.ts";
-import type { Box, DocumentRow, Hit, Inspection, PageLayout } from "../api/client.ts";
+import { api } from "../api/client.ts";
+import type { Box, DocumentRow, Hit, Inspection } from "../api/client.ts";
 import { useAnnounce } from "../lib/announce.tsx";
 import { useLiveRun } from "../lib/liveRun.ts";
+import { pagesNamed, usePageLayouts } from "../lib/pageLayouts.ts";
 import { useShortcuts } from "../lib/shortcuts.tsx";
 import { Failure, Old } from "../ui/Failure.tsx";
 import { PageScroller } from "../ui/PageScroller.tsx";
 import type { PageScrollerHandle } from "../ui/PageScroller.tsx";
-import type { PageBox } from "../ui/PageView.tsx";
+import type { PageBox, Rect } from "../ui/PageView.tsx";
+import { LocatePanel, useLocate } from "./Locate.tsx";
 
 const LAYERS = [
   { key: "words", name: "Words", color: "var(--page-words)" },
@@ -33,41 +35,14 @@ export function Inspect({ document }: { document: DocumentRow }) {
     [],
   );
   const inspection = loaded.shown?.output ?? null;
-  const [layouts, setLayouts] = useState<ReadonlyMap<number, PageLayout>>(new Map());
-  // The pages whose boxes did not load, and why the last of them did not.
-  const [unread, setUnread] = useState<{ pages: readonly number[]; why: string } | null>(null);
+  const { layouts, printed, onRange, unread, again: readAgain } = usePageLayouts(document.id);
+  const locate = useLocate(document.id);
   const [shown, setShown] = useState<ReadonlySet<LayerKey>>(new Set(["headings", "tables"]));
   const [query, setQuery] = useState("");
   // The hit chosen in the list, and the list it was chosen in. Another list has none chosen.
   const [pick, setPick] = useState<{ hits: readonly Hit[]; index: number } | null>(null);
   const scroller = useRef<PageScrollerHandle>(null);
   const field = useRef<HTMLInputElement>(null);
-  const asked = useRef(new Set<number>());
-
-  const layout = useCallback(
-    (page: number) => {
-      if (asked.current.has(page)) return;
-      asked.current.add(page);
-      api.pageLayout(document.id, page).then(
-        (answer) => setLayouts((current) => new Map(current).set(page, answer)),
-        (e: unknown) => {
-          asked.current.delete(page);
-          setUnread((now) => ({
-            pages: [...new Set([...(now?.pages ?? []), page])].sort((a, b) => a - b),
-            why: message(e),
-          }));
-        },
-      );
-    },
-    [document.id],
-  );
-
-  const onRange = useCallback(
-    (first: number, last: number) => {
-      for (let page = first; page <= last; page++) layout(page);
-    },
-    [layout],
-  );
 
   const phrase = query.trim();
   const search = useLiveRun<string, Inspection>(
@@ -109,12 +84,23 @@ export function Inspect({ document }: { document: DocumentRow }) {
     { key: "p", does: "Previous place the phrase is printed", run: () => step(-1) },
     { key: "]", does: "Next page", run: () => scroller.current?.step(1) },
     { key: "[", does: "Previous page", run: () => scroller.current?.step(-1) },
+    { key: "x", does: "Clear the pick", run: locate.clear },
   ]);
 
+  const drawPick = locate.draw;
   const boxes = useCallback(
     (page: number): PageBox[] => {
       const list: PageBox[] = [];
       const read = layouts.get(page);
+      // Larger things first, so that a word on a heading or in a cell lies on top and can be
+      // clicked.
+      if (shown.has("headings")) {
+        inspection?.headings.forEach((h, i) => {
+          if (h.page !== page) return;
+          const label = `Heading, ${h.size} pt: ${h.text}`;
+          list.push({ id: `heading:${i}`, ...h.box, color: COLOR.headings, label, look: "wash" });
+        });
+      }
       if (read) {
         const words = read.words;
         const printed = (box: Box) => {
@@ -151,13 +137,6 @@ export function Inspect({ document }: { document: DocumentRow }) {
           });
         }
       }
-      if (shown.has("headings")) {
-        inspection?.headings.forEach((h, i) => {
-          if (h.page !== page) return;
-          const label = `Heading, ${h.size} pt: ${h.text}`;
-          list.push({ id: `heading:${i}`, ...h.box, color: COLOR.headings, label, look: "wash" });
-        });
-      }
       hits.forEach((hit, i) => {
         if (hit.page !== page) return;
         const label = `Phrase: ${hit.text}, ${where(hit)}${old === null ? "" : `, ${old}`}`;
@@ -171,17 +150,24 @@ export function Inspect({ document }: { document: DocumentRow }) {
           old: old !== null,
         });
       });
-      return list;
+      return drawPick(list, page);
     },
-    [layouts, shown, inspection, hits, picked, old],
+    [layouts, shown, inspection, hits, picked, old, drawPick],
   );
 
-  // Choosing a phrase box on a page chooses its place in the list.
+  // Choosing a phrase box on a page chooses its place in the list. Any other box is picked:
+  // the panel then offers the locators that find it.
+  const { pick: pickBox } = locate;
   const onBoxChoose = useCallback(
-    (id: string) => {
+    (id: string, box: PageBox, page: number) => {
       if (id.startsWith("hit:")) choose(Number(id.slice(4)));
+      else pickBox(page, box, box.label);
     },
-    [choose],
+    [choose, pickBox],
+  );
+  const onRegionChoose = useCallback(
+    (page: number, region: Rect) => pickBox(page, region, "A region"),
+    [pickBox],
   );
 
   const image = useCallback((page: number) => api.pageImage(document.id, page), [document.id]);
@@ -219,8 +205,10 @@ export function Inspect({ document }: { document: DocumentRow }) {
         pages={inspection.pages}
         image={image}
         boxes={boxes}
+        printed={printed}
         onRange={onRange}
         onBoxChoose={onBoxChoose}
+        onRegionChoose={onRegionChoose}
         explain={api.whyNot}
       />
       <section className="side" aria-label="What Janus read">
@@ -228,6 +216,13 @@ export function Inspect({ document }: { document: DocumentRow }) {
           {count(inspection.pages.length, "page")}, {count(inspection.tables.length, "table")}, read
           with {inspection.engine}.
         </p>
+
+        <div className="side-section">
+          <LocatePanel
+            locate={locate}
+            hint="Click a box on a page, or drag over a part of it, to get the locators that find that text. With the keyboard: Enter on a box, or Shift and the arrow keys to widen a region."
+          />
+        </div>
 
         <section className="side-section">
           <h2 id="find-title">Find a phrase</h2>
@@ -315,11 +310,7 @@ export function Inspect({ document }: { document: DocumentRow }) {
             <Failure
               what={`The boxes of ${pagesNamed(unread.pages)} could not be loaded`}
               why={unread.why}
-              again={() => {
-                const { pages } = unread;
-                setUnread(null);
-                pages.forEach(layout);
-              }}
+              again={readAgain}
               againLabel="Load them again"
               testId="layout-failure"
             />
@@ -385,8 +376,6 @@ const where = (hit: Hit) => {
 
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 const wrap = (index: number, length: number) => ((index % length) + length) % length;
-const pagesNamed = (pages: readonly number[]) =>
-  pages.length === 1 ? `page ${pages[0]}` : `pages ${pages.join(", ")}`;
 
 /** Whether the middle of `inner` lies in `outer`. */
 function inside(inner: Box, outer: Box): boolean {

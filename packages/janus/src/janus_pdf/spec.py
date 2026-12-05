@@ -56,14 +56,16 @@ from janus_pdf.values import KINDS, PARTS, Kind, ValueType
 class SpecError(ValueError):
     """The spec is not valid. The message names the field and the key.
 
-    `line` is the line of the spec's text the error is on, counted from 1. It is None for a spec
-    given as a mapping and for an error that belongs to no one line, such as a spec without
-    fields.
+    `line` and `column` are the place in the spec's text the error is on, both counted from 1.
+    They are None for a spec given as a mapping and for an error that belongs to no one place,
+    such as a spec without fields. An error at the end of the text is one column past the last
+    character of the last line that holds something.
     """
 
-    def __init__(self, message: str, line: int | None = None) -> None:
+    def __init__(self, message: str, line: int | None = None, column: int | None = None) -> None:
         super().__init__(message)
         self.line = line
+        self.column = column if line is not None else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -376,31 +378,53 @@ def load(source: str | Path | dict[str, Any]) -> Spec:
         try:
             raw = yaml.safe_load(text)
         except yaml.YAMLError as exc:
-            mark = getattr(exc, "problem_mark", None)
-            line = mark.line + 1 if mark is not None else None
-            raise SpecError(f"the spec is not YAML or JSON: {exc}", line) from None
+            raise SpecError(*_not_yaml(text, exc)) from None
     try:
         spec = _validate(_SpecSpec, raw, "the spec")
         fields = tuple(_fields(spec.fields, ""))
     except SpecError as exc:
         if text is None:
             raise
-        raise SpecError(str(exc), _line_of(text, str(exc))) from None
+        raise SpecError(str(exc), *_place_of(text, str(exc))) from None
     if not fields:
         raise SpecError("the spec has no fields")
     digest = hashlib.sha256(canonical_json(json.loads(json.dumps(raw)))).hexdigest()
     return Spec(name=spec.name, fields=fields, hash=digest)
 
 
-def _line_of(text: str, message: str) -> int | None:
-    """The line of the key an error message names. A message reads `field/path: key.sub: what`,
-    so this walks the YAML down the field path, then down the keys the message names."""
+def _not_yaml(text: str, exc: yaml.YAMLError) -> tuple[str, int | None, int | None]:
+    """The message, the line and the column for text that is not YAML.
+
+    The parser reports the end of the text as a place after its last line break. The line given
+    here is always a line of the text that holds something: an error at the end of the text is
+    on the last such line, one column past its last character. The message is one line and
+    names no line, so the two cannot differ.
+    """
+    said = [str(part) for part in (getattr(exc, "context", None), getattr(exc, "problem", None))]
+    what = ", ".join(part for part in said if part != "None") or "it cannot be read"
+    what = what.replace("'<stream end>'", "the end of the text").replace(
+        "end of stream", "end of the text"
+    )
+    mark = getattr(exc, "problem_mark", None)
+    if mark is None:
+        return f"the spec is not YAML or JSON: {what}", None, None
+    written = text.rstrip()
+    last = written.count("\n") + 1
+    if mark.index >= len(written) or mark.line + 1 > last:
+        return f"the spec is not YAML or JSON: {what}", last, len(written.split("\n")[-1]) + 1
+    return f"the spec is not YAML or JSON: {what}", mark.line + 1, mark.column + 1
+
+
+def _place_of(text: str, message: str) -> tuple[int | None, int | None]:
+    """The line and column of the key an error message names. A message reads
+    `field/path: key.sub: what`, so this walks the YAML down the field path, then down the keys
+    the message names."""
     where, _, rest = message.partition(": ")
     try:
         node = yaml.compose(text)
     except yaml.YAMLError:
-        return None
-    line = None
+        return None, None
+    place: tuple[int | None, int | None] = (None, None)
     steps = (
         [] if where == "the spec" else [s for part in where.split("/") for s in ("fields", part)]
     )
@@ -414,13 +438,13 @@ def _line_of(text: str, message: str) -> int | None:
             None,
         )
         if pair is None and i < len(steps):
-            return None  # the field is not in the text as the message names it
+            return None, None  # the field is not in the text as the message names it
         if pair is None:
             continue  # a word of the message that is no key
         node = pair[1]
         if step != "fields" or i >= len(steps):
-            line = pair[0].start_mark.line + 1
-    return line
+            place = (pair[0].start_mark.line + 1, pair[0].start_mark.column + 1)
+    return place
 
 
 def _fields(raw: dict[str | int, Any], prefix: str):

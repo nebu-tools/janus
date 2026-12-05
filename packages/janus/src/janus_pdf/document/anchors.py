@@ -90,9 +90,7 @@ def _part_box(word: Word, start: int, end: int, page: Page | None) -> Box:
     x0, x1 = x0 + a * (x1 - x0), x0 + b * (x1 - x0)
     turned = (height, width) if frame % 180 else (width, height)
     x0, y0, x1, y1 = unrotate((x0, y0, x1, y1), frame, *turned)
-    return box.model_copy(
-        update={"x0": round(x0, 2), "y0": round(y0, 2), "x1": round(x1, 2), "y1": round(y1, 2)}
-    )
+    return Box(page=box.page, x0=round(x0, 2), y0=round(y0, 2), x1=round(x1, 2), y1=round(y1, 2))
 
 
 def boxes_for(layer: Layer, start: int, end: int) -> tuple[Box, ...]:
@@ -113,15 +111,26 @@ def boxes_for(layer: Layer, start: int, end: int) -> tuple[Box, ...]:
             merged[line] = box
             order.append(line)
         else:
-            merged[line] = prev.model_copy(
-                update={
-                    "x0": min(prev.x0, box.x0),
-                    "y0": min(prev.y0, box.y0),
-                    "x1": max(prev.x1, box.x1),
-                    "y1": max(prev.y1, box.y1),
-                }
+            merged[line] = Box(
+                page=prev.page,
+                x0=min(prev.x0, box.x0),
+                y0=min(prev.y0, box.y0),
+                x1=max(prev.x1, box.x1),
+                y1=max(prev.y1, box.y1),
             )
     return tuple(merged[k] for k in order)
+
+
+def has_boxes(layer: Layer, start: int, end: int) -> bool:
+    """Whether `boxes_for` gives a box for [start, end): whether a word overlaps it."""
+    starts = _lookups(layer).word_starts
+    words = layer.words
+    i = max(bisect_right(starts, start) - 1, 0)
+    while i < len(words) and words[i].start < end:
+        if words[i].end > start:
+            return True
+        i += 1
+    return False
 
 
 def cells_for(layer: Layer, start: int, end: int) -> tuple[CellRef, ...]:
@@ -147,11 +156,17 @@ def cells_for(layer: Layer, start: int, end: int) -> tuple[CellRef, ...]:
     )
 
 
+def _printing(text: str) -> int:
+    """How many characters of `text` are not whitespace."""
+    return len(text) - sum(map(str.isspace, text))
+
+
 def _context_before(text: str, start: int) -> str:
     """At least `CONTEXT_CHARS` characters and `_CONTEXT_PROBE` non-space characters before
     `start`, or up to the start of the text, so whitespace never starves the comparison."""
-    i, seen = start, 0
-    while i > 0 and (start - i < CONTEXT_CHARS or seen < _CONTEXT_PROBE):
+    i = max(start - CONTEXT_CHARS, 0)
+    seen = _printing(text[i:start])
+    while i > 0 and seen < _CONTEXT_PROBE:
         i -= 1
         seen += not text[i].isspace()
     return text[i:start]
@@ -159,8 +174,9 @@ def _context_before(text: str, start: int) -> str:
 
 def _context_after(text: str, end: int) -> str:
     """The same as `_context_before`, after `end`."""
-    i, seen = end, 0
-    while i < len(text) and (i - end < CONTEXT_CHARS or seen < _CONTEXT_PROBE):
+    i = min(end + CONTEXT_CHARS, len(text))
+    seen = _printing(text[end:i])
+    while i < len(text) and seen < _CONTEXT_PROBE:
         seen += not text[i].isspace()
         i += 1
     return text[end:i]

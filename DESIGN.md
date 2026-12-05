@@ -47,6 +47,7 @@ packages/janus/                 distribution janus-pdf, import name janus_pdf
     extract.py                  the extracted rule, the proposer seam, extract()
     compare.py                  the comparator
     inspect.py                  the inspect view, as data
+    pick.py                     what a box on a page holds, and the locators that find it again
     output.py                   text and JSON output for the CLI
     cli.py                      janus inspect | extract | compare
     canonical.py                RFC 8785 canonical JSON for hashes
@@ -56,15 +57,19 @@ apps/workbench/
   server/                       distribution janus-workbench: the API, and the built client
     src/janus_workbench/
       app.py                    the endpoints; each answers from one janus_pdf function
-      store.py                  documents, layers and specs as files named by hash
+      store.py                  documents, layers, specs and runs as files named by hash
       reading.py, jobs.py       reading in worker processes, with a deadline
+      runs.py                   working through runs; comparing two; writing one out
+      fields.py                 an extraction as the API gives it
       work.py                   what a worker process runs
       settings.py, cli.py       limits from the environment; janus-workbench serve | openapi
   web/                          the React client
     src/api/                    API types generated from the server's OpenAPI document
-    src/lib/                    state logic without React: live runs, page windowing, routes
+    src/lib/                    state logic without React: live runs, page windowing, routes,
+                                drafts, writing a locator into a spec's text
     src/ui/                     the page view with boxes, the page scroller, the editor
-    src/screens/                Documents, Inspect, SpecEditor
+    src/screens/                Documents, Inspect, SpecEditor, Runs, Run, Compare, and the
+                                locate panel that Inspect and the spec editor share
     e2e/                        Playwright tests against the real server
 examples/                       three invented PDFs, each with a spec and reference data
   make_examples.py              builds the PDFs and their reference data from the same values
@@ -89,6 +94,7 @@ view = janus_pdf.inspect(layer, page=None, find=None, rows=3)              # ins
 spec = janus_pdf.load_spec(path_or_text_or_dict)                           # raises SpecError
 ex = janus_pdf.extract(layer, spec, proposer=None)                         # extract
 checks = janus_pdf.compare(ex, reference, rules={})                        # compare
+found = janus_pdf.pick(layer, page=1, box=(430, 325, 470, 340))            # pick
 ```
 
 - `read` returns a `Layer`. A layer is immutable and content-addressed: its `id` is a hash of
@@ -123,8 +129,14 @@ checks = janus_pdf.compare(ex, reference, rules={})                        # com
   `.part` file named by the same key. The next writer of that key deletes its `.part` files that
   are older than ten minutes; a younger one may belong to a writer still at work. The parser
   deletes nothing else; removing the directory is the caller's job.
+- `pick` returns a `Pick`: the text of the words whose centres lie inside a box on a page,
+  their boxes, and an `Offer` for each locator that finds exactly those words again. See
+  "Picking from the page" below.
 - A `SpecError` has a `line`, counted from 1, when the spec was given as text and the error
-  belongs to one line. An editor marks the error there.
+  belongs to one line. An editor marks the error there. The line is always a line of the text
+  that holds something. The YAML parser reports an error at the end of the text, such as a
+  bracket left open, at a place after the last line break; `SpecError` gives the last line that
+  is not blank. The message is one line and names no line of its own, so the two cannot differ.
 - An `Inspection` gives each page's size in points and each heading's box, so that a caller can
   lay pages out before any image loads and draw headings on them.
 
@@ -499,6 +511,48 @@ strings. Other rules:
 - `absent` lists printed markers that mean "no value". The default is `NR`, `N/A`, `not reported`
   and a lone dash. A marker gives an extracted `None` with a note.
 
+## Picking from the page
+
+`pick(layer, page, box)` is the other direction of `extract`. A spec author points at a word, a
+line, a cell or a drawn box, and `pick` says what is printed there and which locators a spec
+could use for it. A word is inside the box when the centre of its box is, the rule of the
+`region` locator.
+
+Each `Offer` has the locator's kind, the field's body as a spec holds it (`field`), the same on
+one line of YAML (`yaml`), each key with its value as YAML (`entries`), and the locator in
+words (`says`): "the value after the label 'Total due'", "row 'SV-FIT', column 'Qty' of table
+p1t0", "the rows under the header of table p1t0", "the words inside this box on page 1".
+
+The rule: an offer is given only when it was run. `pick` writes the field into a spec of one
+field, loads that text with `load_spec`, runs `extract`, and keeps the offer only when the
+field is `extracted` from exactly the words that were picked. A locator that reads more, less,
+another place or nothing is not offered. So every offer can be pasted into a spec as it is.
+
+The candidates that are run, in the order of the offers:
+
+- `label`: each opening of the line the picked text stands on, the longest first; where the
+  picked text opens its line, the line to its left on the same row and a short line right above
+  it. In a table, the row's first cell, alone and with `column:`. A label that gives no value
+  as text is tried with `date`, `integer`, `decimal` and `percent` where the picked text reads
+  as that type.
+- `cell`: the cell by its row label and column header, and by its row and column numbers.
+- `records`: when the picked words lie in a header row, the table under it. A header printed
+  again on a later page has two readings, and each is offered: `continues: header`, or
+  `continues: rows`, for the table over those pages, and `pages:` for the table of this page.
+  Without rules, a header is a printed row of three or more lines side by side.
+- `section`: the nearest heading above, alone and with `under:`.
+- `region`: the box itself, rounded outwards to a tenth of a point. It is offered last and is
+  always there when the box holds a word.
+
+Any of these is tried a second time with `pages:` set to the page picked on, when the document
+has more pages and the first try was not extracted.
+
+When a label, a cell or a header row reads text that holds the picked words, or is held by
+them, that text is listed as `related`, with a box that picks it: a word inside "Tern Street
+Riders" names "the value after the label 'Customer'". A related text is listed only when
+picking its box selects exactly its words. `pick` proposes no type beyond the four above, no
+`stop:` or `skip:` for a table, and no locator it could not run.
+
 ## Statuses and evidence
 
 Each field result has one status:
@@ -619,8 +673,9 @@ same PDF gives a layer with another id.
    `store.py` and `acquisition.py`, deletes `extraction/janus_path.py`, and changes imports.
    Kittum's document tests then run against Janus. Until it merges, Kittum pins the commit of
    this repository it was built against, so nothing on `main` has to serve it.
-3. Done in part: the workbench, on `janus-pdf`, with Documents, Inspect and the spec editor.
-   Click to locate, Runs and Compare are to do.
+3. Done: the workbench, on `janus-pdf`, with Documents, Inspect, the spec editor, click to
+   locate, runs, and the comparison of two runs. Checking a run against reference data is to
+   do; the command `janus compare` does it for one document.
 
 ## The workbench
 
@@ -633,7 +688,8 @@ logic of its own: each endpoint answers from one library function or from the fi
 Everything is a file under `JANUS_DATA_DIR`. There is no database. A document is kept in a
 directory named by the SHA-256 of its bytes, with its row, its layer, its page cache and its page
 images, each image under a hash of the document, page, scale and renderer. A spec's text is
-kept under its own hash, so removing a document leaves every spec as it is. A path on disk is never built from
+kept under its own hash, so removing a document leaves every spec as it is. A run is kept in a
+directory named by a hash of its order key, its start time and its spec. A path on disk is never built from
 text a request sent. It is built only from a hash the server computed, checked against
 `[0-9a-f]{64}` first. A spec's name is a key in an index file and never part of a path. The
 client's files are listed once at start, and a request is looked up in that list.
@@ -683,12 +739,102 @@ whole application, outside the part that answers 500 to an unhandled error, so n
 without them.
 
 A spec that does not load is an answer, with the message and the line, and is no HTTP error.
+The server adds a line break to a spec's text before it loads it, so that the text can never be
+taken for the name of a file. No error is ever reported on that added line.
+
+A request body other than an uploaded PDF may be at most 1 MiB. A larger one is answered with
+413 and `{"detail": "the request body is larger than the limit of 1048576 bytes"}`, the shape
+of every other error, and no endpoint sees a byte of it. The body is counted as it arrives, so
+nothing larger is held or parsed. A request that does not fit an endpoint is answered with 422
+and a list of problems, each with where it is (`loc`), what it is (`msg`) and its kind
+(`type`). What the request sent is never sent back.
+
+`POST /api/documents/{document}/pick` takes a page and a box and answers with `janus_pdf.pick`:
+the text there and the locators that were run and found to read it.
+
+#### Runs
+
+A run is one spec over one or more documents. It is started with the spec's text, a name and
+the documents' hashes. A spec that does not load starts no run and is answered like any other.
+Every document must be read already.
+
+What a run keeps:
+
+| Kept                 | Where                                                             |
+| -------------------- | ----------------------------------------------------------------- |
+| when it started      | `runs/<run>/run.json`, with its order key                         |
+| which spec           | the SHA-256 of the text; the text itself in `specs/<hash>.yaml`   |
+| which documents      | each by its hash, with the name it had and the layer it was read from |
+| how far it is        | the run's status, and each document's: waiting, running, done, failed |
+| how long it took     | the extraction time of each document, and their sum               |
+| each field           | `runs/<run>/<document>.json`: path, status, value, printed text, message, page and boxes, for every field and every cell of a record |
+
+A run is kept until a person removes it. Nothing expires and nothing is trimmed. Removing a
+run deletes its directory, and its spec's text when no name and no other run points to that
+text. Saving or deleting a spec under a name leaves a run's text alone. Removing a document
+leaves the runs that read it: a run holds the values, pages and boxes itself. Its cells can
+then no longer open the page, and the page view says that the document is gone.
+
+One thread works through the runs. It takes the queued run started first and reads its
+documents in order, one `janus_pdf.extract` each, in a worker process of its own with a
+deadline, `JANUS_RUN_DEADLINE` (120 seconds by default). A document that passes it fails alone.
+Each document's fields are written as it ends. A stop kills the worker: the document in hand
+is given up and is `waiting` again with the rest, and the run is `stopped`, within a second
+whatever the document. The stop is answered once the thread has left the run. A run that a
+stop of the server cut off is `queued` again at the next start and goes on with the documents
+it had not done. A document that was removed before its turn fails alone, and the run goes on.
+
+A run counts its changes: `rev` is one more for each change to one of its documents, and each
+document carries the `rev` of its last change. `GET /api/runs/{run}?since=<rev>` answers with
+the run's row, which has the counts (`total`, `ended`, the fields by status), and with only
+the documents that changed after `since` and what was read from those that are done. Without
+`since` it answers with every document and the spec's text. The client names the `rev` of its
+last answer each time it asks, and merges the answer by the documents' hashes, so each
+document's fields cross the wire once: over a run of 200 documents, all the answers together
+are less than one and a half times the size of one whole answer. The list of runs carries the counts and no
+documents.
+
+The preview in the spec editor is no run and keeps nothing.
+
+A run is written out in two forms, both with the provenance of every value:
+
+- JSON: the run, the spec's hash, name and text, and for each document its hash, name, layer,
+  status, time and every field with its value, printed text, page and boxes.
+- CSV: one row for each value, each field of each document and each cell of a record, with the
+  run, the start time, the spec's hash and name, the document's hash and name, the layer, the
+  field's path, status, value, printed text, page, boxes and message. `value` is JSON, so text
+  stands in quotes and a number stays a number. `boxes` is a JSON list of
+  `[page, x0, y0, x1, y1]`. A name, a printed text or a message that begins with `=`, `+`, `-`,
+  `@`, a tab or a carriage return gets a leading apostrophe, so a spreadsheet does not read it
+  as a formula. The file starts with a byte order mark and is UTF-8.
+
+#### Comparing two runs
+
+`GET /api/compare/{a}/{b}` puts run A beside run B. It compares the documents that both runs
+read to the end, and on each the fields that both have. A field of a spec is compared, not each
+cell of its records: a records field is one cell of the comparison. Each cell has one of four
+outcomes, the first that applies:
+
+| Outcome  | Meaning                                                                   |
+| -------- | ------------------------------------------------------------------------- |
+| `status` | the two statuses differ                                                   |
+| `value`  | the statuses are the same and the values differ                           |
+| `place`  | status and value are the same, and a page or a box differs, of the field or of a cell of its records |
+| `same`   | none of these                                                             |
+
+Values are compared as the runs keep them, as JSON. A date read as text and the same date read
+as a date differ in value. The answer lists the fields only one run has, and the documents left
+out with the reason: not in the other run, failed, or not read. Two runs of different specs
+are compared in the same way; the fields are matched by their paths.
 
 ### The client
 
 The client is React, TypeScript and Vite. Its API types are generated from the server's OpenAPI
 document by `pnpm generate`, and CI fails when the committed types differ from what the server
 describes.
+
+The bar at the top has the workbench's two lists, Documents and Runs. An open document adds
+its two views, Inspect and the spec editor.
 
 Documents lists the PDFs. Drop files on the page or choose them. Each row shows pages, tables,
 engine and read time, and a bar with the pages read so far while the document is being read.
@@ -704,7 +850,89 @@ the layer and its index, so a spec on 100 pages takes under 100 ms. An edit abor
 flight at once, and from then on no answer to older text is shown, also while the edit waits
 its 300 ms. Opening another document stops every run. Each field shows its status, value and
 message. Selecting a field scrolls to its page and draws its boxes, and hovering a box names its
-field. A load error is marked on its line.
+field. A load error is marked on its line: a mark in the gutter, a bar at the line's edge and
+an underline. The editor brings that line into view when the error appears or moves to another
+line, unless the keyboard is in the editor. While a person types, the view stays where they
+type, and the message beside the results has a button that goes to the line. A line number is
+never past the editor's last line.
+
+#### Click to locate
+
+On Inspect and on the page of the spec editor, a word, a line, a cell or any other box is
+picked with a click, or with Enter on the active box. A region is picked by dragging over the
+page, or with the keyboard: Shift with an arrow key keeps the box the move started on as one
+corner, a band shows the region up to the active box, and Enter picks it. The first Escape lets
+the region go. Inspect draws its layers as before, and every box of a layer can be picked. The
+spec editor has three checkboxes above its page, Words, Lines and Table cells, that draw those
+boxes over the fields' boxes for picking. A drag needs none of them.
+
+The panel, named Locate, shows what was picked: its text, its page, its box in points, and each
+locator the server offers, in words and as YAML. The server offers a locator only after it ran
+it; see "Picking from the page". One button copies a locator. Where the page has no clipboard,
+as on an address that is not this machine's own and not HTTPS, the text is copied the way a
+selection is, and when that fails too the panel says so beside the locator. While a newer pick
+is out or has failed, the locators of the earlier pick stay, dimmed, and their buttons do
+nothing: a locator is never copied or inserted for a pick it does not belong to. In the spec editor a second
+button inserts it into the field under the cursor. "Close to it" lists text that holds the pick
+or lies inside it, such as the whole value a word belongs to; choosing one picks it. When no
+label, cell or heading finds exactly the text, the panel says so beside the region. A box that
+holds no word says "No word is printed inside the box".
+
+Inserting changes the spec's text line by line and never parses and writes it out again, so
+comments and layout stay. The field under the cursor is the key right under a `fields:` key
+that the cursor's line belongs to. Its locator keys (`label`, `column`, `cell`, `records`,
+`section`, `under`, `region`) are replaced, with the lines under them when the field is written
+as a block. Keys the locator sets itself, such as `pages` or `type`, are replaced too. Every
+other key stays. A field that has only its name gets the locator in braces. On an empty line
+under `fields:` a new field is written, named after the label or the picked text. In an empty
+editor a spec is started. Anywhere else nothing is changed, and the panel says where to put the
+cursor. An insert is undone like typing, and the preview runs on the new text.
+
+#### Runs and Compare
+
+"Run on documents" in the spec editor starts a run of the text in the editor, saved or not,
+over the documents chosen in its dialog. The open document is chosen to begin with.
+
+Runs lists the runs, the last one started first: when it started, its spec by name and hash,
+its documents, its fields counted by status, its time and its state. A run that is going shows
+a bar with the documents read and can be stopped. A run is removed after a second press. Two
+runs are chosen with their checkboxes and compared; the earlier one is run A.
+
+A run opens as a table with a row for each document and a column for each field of the spec.
+A cell shows the value and carries a mark when the field is not extracted. The column beside
+the name says what became of the document: read and in what time, reading, waiting, failed and why, or
+not read because the run was stopped. The screen asks for what changed while the run is going,
+so progress goes on after a reload. A run that has ended is asked for once. A cell opens the document beside the table at the page and
+the box, and shows the field under the table as the spec editor does; a cell of a record opens
+from there. The spec's text as it was run can be unfolded. The run exports as CSV and as JSON,
+through a request whose failure is shown like any other.
+
+Compare shows two runs as one table of the documents and fields they share. A cell that is the
+same shows its value once. A cell that differs shows both values with the letters A and B and a
+mark that says how: `status`, `value` or `place`. Each mark has its word and its own border as
+well as its colour, and the mark of `place` is dashed. A line above the table counts the
+differences, and "Changed only" leaves out every cell, field and document where nothing
+differs. A cell opens both readings on the page: run A with a single border and the letter A
+above its left corner, run B with a double border and the letter B under its right corner, so the two can be
+told apart where they lie on each other and without colour. Under the table the two readings
+stand side by side, and the fields only one run has and the documents left out are listed with
+the reason.
+
+A table that is wider than its place scrolls sideways: the list of runs, a run and a
+comparison. Its first column stays, the start of a run or the name of a document, and the rest
+moves under it. A shadow at the right edge says that more lies beyond it, and a shadow beside
+the first column says that something lies under it.
+
+In a window up to 900 pixels wide the pages lie under the table. Opening a cell there brings
+the pages into view and gives the keyboard to the boxes of the page the value is on, as Tab
+would, so the arrow keys, Page Up and Page Down work at once. A cell whose value has no place
+on a page stays where it is, with its field under the table. "Back to the cell in the table",
+above the pages, brings the cell back into view and gives it the keyboard. In a wider window
+the table and the pages are side by side, and the keyboard stays on the cell.
+
+The address holds what a person may want to hand on: `/runs/<run>?doc=…&field=…` for the open
+cell of a run, and `/compare/<a>/<b>?changed=1&doc=…&field=…` for the two runs, the filter and
+the open cell. Choosing a cell replaces the address and adds no step to the history.
 
 One module, `liveRun`, pairs an input with its answer, for the search and for the editor. It
 holds the newest input, whether its run is out, why it failed, and the last answer worth
@@ -719,28 +947,82 @@ Failures follow one rule on every screen. A request that fails shows its message
 control that made it, in an element with `role="alert"`, and the next answer removes it.
 Whatever is still on screen from before the failure is dimmed and has a line that says it is
 old. Every list a screen loads goes through `liveRun`, so the rule is worked out in one place:
-the documents, the inspection, the layers of a page, the search, the run and the saved specs.
-An action on one row (remove, open, delete) shows its failure in that row. A request has a
+the documents, the inspection, the layers of a page, the search, the preview, the saved specs,
+a pick and its locators, the documents offered for a run, the runs, a run, and a comparison.
+An action on one row (remove, open, delete, stop) shows its failure in that row. Starting a
+run shows its failure in the dialog, beside its button. Stopping, removing and exporting an
+open run show theirs under those buttons, and the pages of a document that do not load say so
+where the pages would be. A request has a
 deadline, 30 seconds and 300 for an upload, and passing it is a failure like any other. A page
 image that does not load is replaced by a box that names the page, says why, and has a button
 that loads it again. The boxes Janus read on that page stay.
 
-A spec is saved on the server under a name. What is typed is kept in the browser's storage for
-each document, under the document's hash, so it survives a reload. It is dropped once it is
-saved or equals the spec it was opened from. Removing a document leaves the saved specs as they
-are, and its stored text comes back when the same file is sent again.
+A spec is saved on the server under a name. What is typed and not saved is a draft.
+
+The draft rule: nothing a person typed is lost without a choice, and while the page is open
+no text depends on the browser's storage.
+
+One module, `drafts`, owns every draft. It is made once for the page, above the screens. For
+each document it holds the text in the editor, whether that text is stored, the texts set
+aside, and an open conflict with another tab, with both texts. The editor, the dialog of saved
+specs and the list of drafts read and write through it and keep no text of their own. So going
+to another screen or another document and coming back changes nothing: not the text, not an
+open conflict, not a text that could not be stored.
+
+The browser's storage is where the owner writes a draft down, so that a reload finds it. It is
+read once for a document, when the document is first opened, and after that the owner is the
+truth. The text of a document is stored under the document's hash. It is dropped once it is
+saved or equals the spec it was opened from. Removing a document leaves the saved specs as
+they are, and its stored text comes back when the same file is sent again.
+
+Opening a saved spec replaces the text in the editor. When the editor holds text that is saved
+nowhere and differs from the spec to open, the dialog asks first, with three answers: "Keep
+editing" changes nothing; "Open, and keep my text as a draft" sets the text aside and opens
+the spec; "Open, and discard my text" opens it and drops the text. Closing the dialog is "Keep
+editing". Text that was set aside is kept in a list for the document, stored under a key of
+its own, with its name and the time. The list is shown under the saved specs. The workbench
+never replaces or drops an entry: it leaves the list when a person opens it, which puts it
+back into the editor as unsaved text, or deletes it after a second press. Opening a draft over
+unsaved text asks the same question. Two tabs share the list, and each change is made to what
+storage holds at that moment, so neither tab overwrites what the other set aside. A draft that
+one tab deletes or opens leaves the list in the other tab at once.
 
 Two tabs can hold the same document, and storage has one place for its text. Each tab listens
-for the `storage` event. When another tab stores a text for the open document that differs from
-this tab's text, this tab stops writing and shows a bar with two buttons: "Load the other tab's
-text" and "Keep this text". The first takes the other text. The second stores this tab's text,
-and then the other tab is the one that is asked. Typing the same text in both ends the question
-too. When storage throws, because it is full or switched off, the editor says once for the page:
-"The browser cannot store unsaved text. It is kept only while this page stays open."
+for the `storage` event. When another tab stores a text for the open document that differs
+from this tab's text, this is a conflict, and this tab shows a bar with two buttons: "Load the
+other tab's text" and "Keep this text". Until the person chooses, both texts are kept and both
+are stored: the other tab's stays the document's text, and this tab's goes into the document's
+list under the tab's name, which the session's storage keeps over a reload. So a reload of
+either tab shows the same two texts and the same question. The first button takes the other
+text. The second stores this tab's text as the document's, and then the other tab is the one
+that is asked. Typing the same text in both ends the question too. A tab that is closed before
+the choice leaves its text in the list, as a draft like any other. With three tabs each one
+that holds a text of its own is asked, and all three texts are stored. A tab whose text
+another tab saves or drops writes its own down again.
+
+Storage can refuse: it is full, or the browser does not let the page use it. The text then
+stays in the owner while the page is open. The editor says so in one line, with the reason:
+"This text is not stored: the browser's storage is full. It stays here while this page is
+open, and the browser asks before the page is closed or loaded again." While any document has
+unsaved text that is not stored, the page asks through `beforeunload` before it is closed,
+loaded again or left. It asks nothing when everything is stored. The line goes once a later
+change is stored.
 
 The page view is one component that knows nothing about the workbench. It imports React and its
 own style sheet. It takes a page image, the page's size, the page's name, and a list of boxes
-with a colour and a label. Every screen that draws on a page uses it.
+with a colour and a label. Every screen that draws on a page uses it: Inspect, the spec editor,
+a run and a comparison. A box can carry a letter at a corner and can be drawn with a double
+border, which is how two readings of one value are told apart. A box can also be only drawn:
+it is then no option of the page's list and takes no click. A picked region and the words it
+holds are drawn so. A pick that is a box of the list is that box, marked as chosen and named
+"Picked: …", so the list never holds one thing twice.
+
+The label of a box is shown while the pointer is over it or the keyboard is on it. The page
+view can be told where something is printed on the page, and every screen tells it the words.
+The label is measured and then put in the first place that lies on the page and covers nothing
+printed: above the box, below it, to its right, to its left, and then further above and below,
+up to four heights of the label away, which is past a line or two of text. When none is free it
+goes above the box, or below it at the top of the page.
 
 The boxes of a page are a listbox with one tab stop, and each box is an option named by its
 label. The listbox has the focus and points at the active box with `aria-activedescendant`.
@@ -752,7 +1034,10 @@ neighbouring page. Enter or Space does what a click does. Escape leaves the boxe
 focus on the page. The active box has a ring and is scrolled into view, and the label that
 hover shows is shown for it too. The page view reports two things, "the active box changed" and
 "a box was chosen", and the pointer and the keyboard report them through the same two
-callbacks, so no screen has an action that only the pointer can do. A label says what a box is
+callbacks, so no screen has an action that only the pointer can do. A third callback reports
+"a region was chosen", and it too has both ways in: a drag with the pointer, and Shift with the
+arrow keys followed by Enter. A drag starts after five pixels, so a click that slips is still
+a click. A label says what a box is
 and holds: "Word: Invoice", "Cell, row 2, column 3 of p1t0: 14.00", "Field total: 391.20 GBP,
 extracted". A page that scrolls far away is unmounted and forgets its active box.
 
@@ -764,16 +1049,26 @@ own keys without telling it what the boxes are.
 Each screen has one polite live region, owned by one module. A screen speaks when something a
 person asked for has ended: the page a jump reached, the number of places a search found, the
 outcome of a run ("7 fields extracted, 1 missing"), a document that is ready, a spec that was
-saved, opened or deleted. It never speaks while the pages scroll. The words for a status are
+saved, opened or deleted, the number of locators for a pick, a locator that was copied or
+inserted, a run that ended or was stopped, the cell that was opened with its value and status,
+and what a comparison found. It never speaks while the pages scroll. The words for a status are
 the library's own, in the live region, in the field rows and in the cells of a records table,
 where the status is part of the accessible name and has a mark beside the colour.
 
 The keyboard shortcuts are registered with one module, which has the one rule for when a key is
 a shortcut. A plain key (`/`, `n`, `p`, `[`, `]`, `?`) is a shortcut only while no text field
-has the focus and no dialog is open. A chord with Ctrl or Command (save, run) types nothing, so
+has the focus and no dialog is open. `x` clears a pick. On a run `n` and `p` go to the next and
+the previous field that is not extracted; on a comparison they go through the cells that
+differ, and `c` switches "Changed only". On the list of runs `c` compares the two chosen. A chord with Ctrl or Command (save, run) types nothing, so
 it works in a text field too. `?` opens a sheet that lists the shortcuts of the screen. Dialogs
 are the browser's `<dialog>`: Escape closes one and the focus returns to the control that
 opened it. In the editor Tab indents, and Escape followed by Tab leaves it.
+
+Text from an input method, a dictation tool or an on-screen keyboard arrives as a composition.
+In Firefox the editor lost composed text that replaced a selection of more than one line: the
+lines went and nothing stood in their place. The editor now notes its text and cursor as a
+composition starts, and puts the composed text in at the cursor when the composition has ended
+and the text is still unchanged. A paste over a selection never had the fault.
 
 Page images are white in both themes, so the colours drawn on a page are one palette measured
 against white. A unit test reads the colour tokens from the style sheets and computes the
@@ -789,12 +1084,11 @@ page has its place before its image loads and nothing moves when it does.
 
 ### To do
 
-- Click to locate. Click a word on the page and the editor proposes locators for it: `label`
-  when a label is printed before it, `cell` and `label` with `column` in a table, `records` for
-  a table header, and `region` as a last choice. The author picks one, and the preview runs. The
-  page view already reports clicks on a box.
-- Runs. One spec over many documents, a row per document and a column per field.
-- Compare. Upload reference data and rules. Each check links to its anchor.
+- Reference data. Upload reference data and rules for a run, and show each check of
+  `janus_pdf.compare` with its anchor. The workbench compares two runs with each other; it does
+  not yet compare a run with data typed elsewhere.
+- Starting a run from the list of runs, with a saved spec. A run starts from the spec editor.
+- Going on with a stopped run. A stopped run stays stopped; the spec is run again.
 - Engines other than PyMuPDF. The workbench reads every document with it.
 
 ## The CLI
@@ -811,7 +1105,9 @@ otherwise, and with 2 for bad input: a spec that does not load, a file that is n
 (including one whose pages MuPDF cannot load whole), or reference data or rules that do not
 parse, such as a tolerance that is not a number or a `casefold` that is not true or false. A
 fault in Janus itself exits with 3. The error is printed as one line on stderr, never as a
-traceback. The text output gives one line per field: status, path,
+traceback. A spec error that has a place is printed the way a compiler prints one, with the
+file, the line and the column, each counted from 1: `spec.yaml:12:3: message`. An error at the
+end of the input names the last line that holds text. The text output gives one line per field: status, path,
 page, value, then the message and suggestions on the next lines.
 
 ## Performance
@@ -824,9 +1120,10 @@ page, value, then the message and suggestions on the next lines.
 | Extract one spec, 100 pages, first spec  | ≤ 0.5 s           | 0.34 s                                                       |
 | Extract one spec, 100 pages, later specs | ≤ 100 ms          | 46 ms                                                        |
 | Extract one spec, 1–10 pages             | ≤ 200 ms          | 7–165 ms                                                     |
+| Pick a word, a page of 1,000 words       | ≤ 100 ms          | 16 ms on average; 58–64 ms for the slowest and the first     |
 
-`scripts/benchmark.py` measures these steps on a generated 100-page document and prints them
-beside the targets. `pytest -m benchmark` runs the same steps as tests that fail at twice the
+`scripts/benchmark.py` measures these steps on a generated 100-page document, and the pick on
+a generated page of 1,000 words in 50 rows, and prints them beside the targets. `pytest -m benchmark` runs the same steps as tests that fail at twice the
 target. The default suite deselects them, because wall-clock times on a shared CI runner or a
 busy laptop say little. The default suite guards against algorithmic regressions instead: it
 asserts that several extractions on one layer build its index once. Read time depends mostly on

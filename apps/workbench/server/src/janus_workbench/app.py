@@ -10,10 +10,11 @@ import tempfile
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi import Path as PathParam
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
@@ -22,12 +23,13 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 import janus_pdf
-from janus_pdf import Box, Inspection, Line, SpecError, Table, TableCell
+from janus_pdf import Box, Inspection, Line, Pick, SpecError, Table, TableCell
 from janus_pdf.document.render import RENDERER
-from janus_pdf.output import plain
-from janus_workbench import work
+from janus_workbench import runs, work
+from janus_workbench.fields import FieldOut, fields_of
 from janus_workbench.jobs import JobFailed, Jobs
 from janus_workbench.reading import Reader
+from janus_workbench.runs import CompareOut, Runner, RunOut, RunRow, row_of
 from janus_workbench.settings import Settings
 from janus_workbench.store import (
     HASH_PATTERN,
@@ -39,6 +41,7 @@ from janus_workbench.store import (
 )
 
 STATIC = Path(__file__).parent / "static"
+UPLOAD = ("POST", "/api/documents")  # the one request whose body is a file
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "[::1]")
 # On every response: another site's page may not embed it, and the browser takes its type as
 # given.
@@ -49,6 +52,9 @@ SAFE_HEADERS = {
 
 DocumentId = Annotated[str, PathParam(pattern=HASH_PATTERN, description="SHA-256 of the PDF")]
 SpecName = Annotated[str, PathParam(pattern=SPEC_NAME_PATTERN)]
+RunId = Annotated[str, PathParam(pattern=HASH_PATTERN, description="the run's hash")]
+Hash = Annotated[str, Field(pattern=HASH_PATTERN)]
+Point = Annotated[float, Field(allow_inf_nan=False)]
 PageNumber = Annotated[int, PathParam(ge=1)]
 
 
@@ -67,26 +73,6 @@ class PageLayout(BaseModel):
     cells: list[TableCell]
 
 
-class CandidateOut(BaseModel):
-    page: int
-    printed: str
-    boxes: list[Box]
-
-
-class FieldOut(BaseModel):
-    """One field's outcome. A record's cells follow it as `lines/0/qty` and so on."""
-
-    path: str
-    status: Literal["extracted", "missing", "ambiguous", "incomplete", "invalid", "unconfirmed"]
-    value: Any = None
-    printed: str | None = None
-    message: str = ""
-    suggestions: list[str] = []
-    page: int | None = None
-    boxes: list[Box] = []
-    candidates: list[CandidateOut] = []
-
-
 class SpecProblem(BaseModel):
     message: str
     line: int | None = None  # from 1; None when the error belongs to no one line
@@ -103,6 +89,26 @@ class ExtractOut(BaseModel):
     fields: list[FieldOut] = []
 
 
+class PickIn(BaseModel):
+    """A box on a page: of a word, a line or a cell, or one a person drew."""
+
+    page: int = Field(ge=1)
+    box: tuple[Point, Point, Point, Point] = Field(description="x0, y0, x1, y1 in points")
+
+
+class RunIn(BaseModel):
+    spec: str = Field(max_length=200_000, description="the spec's YAML text")
+    name: str = Field(default="", max_length=80, description="what the spec is called")
+    documents: list[Hash] = Field(min_length=1, max_length=1000)
+
+
+class RunStarted(BaseModel):
+    """Either the spec did not load (`problem`) or the run is queued."""
+
+    problem: SpecProblem | None = None
+    run: RunRow | None = None
+
+
 class SpecIn(BaseModel):
     text: str = Field(max_length=200_000)
 
@@ -110,10 +116,6 @@ class SpecIn(BaseModel):
 class SpecOut(BaseModel):
     name: str
     text: str
-
-
-def _boxes(anchors: Any) -> list[Box]:
-    return [box for anchor in anchors for box in anchor.boxes]
 
 
 def shown_name(name: str) -> str:
@@ -166,15 +168,64 @@ def _static_files(directory: Path) -> dict[str, Path]:
     }
 
 
+class _BodyLimit:
+    """Refuses a request whose body is larger than `limit` bytes with 413, in the shape of
+    every other error. The body is read here, whole, before any endpoint sees a byte of it, so
+    nothing larger is ever parsed. An upload of a PDF is not held to it: that endpoint counts
+    its own bytes against its own limit while it writes them to disk."""
+
+    def __init__(self, app: ASGIApp, limit: int) -> None:
+        self.app = app
+        self.limit = limit
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or (scope["method"], scope["path"]) == UPLOAD:
+            await self.app(scope, receive, send)
+            return
+        declared = Headers(scope=scope).get("content-length", "")
+        chunks: list[bytes] = []
+        size = int(declared) if declared.isdigit() else 0
+        if size <= self.limit:
+            size = 0
+            more = True
+            while more:
+                message = await receive()
+                if message["type"] != "http.request":
+                    return  # the client hung up
+                chunk = message.get("body", b"")
+                chunks.append(chunk)
+                size += len(chunk)
+                more = message.get("more_body", False) and size <= self.limit
+        if size > self.limit:
+            refused = JSONResponse(
+                {"detail": f"the request body is larger than the limit of {self.limit} bytes"},
+                status_code=413,
+            )
+            await refused(scope, receive, send)
+            return
+        body, sent = b"".join(chunks), False
+
+        async def replay() -> Message:
+            nonlocal sent
+            if sent:
+                return await receive()
+            sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        await self.app(scope, replay, send)
+
+
 def create_app(
     settings: Settings,
     *,
     static: Path | None = STATIC,
     hosts: tuple[str, ...] | None = LOOPBACK_HOSTS,
+    jobs: Jobs | None = None,
 ) -> ASGIApp:
-    """The workbench as it is served: the API and the client behind the two checks every
-    request passes. A request must name one of `hosts` in its `Host` header; None allows any."""
-    app: ASGIApp = api(settings, static=static)
+    """The workbench as it is served: the API and the client behind the checks every request
+    passes. A request must name one of `hosts` in its `Host` header; None allows any. `jobs`
+    runs the worker processes; a test passes its own."""
+    app: ASGIApp = _BodyLimit(api(settings, static=static, jobs=jobs), settings.max_json_bytes)
     if hosts is not None:
         # A page on another site cannot reach the API by pointing a name of its own at 127.0.0.1.
         app = TrustedHostMiddleware(app, allowed_hosts=list(hosts))
@@ -182,24 +233,34 @@ def create_app(
     return _SameOrigin(app)
 
 
-def api(settings: Settings, *, static: Path | None = STATIC, start: bool = True) -> FastAPI:
+def api(
+    settings: Settings,
+    *,
+    static: Path | None = STATIC,
+    start: bool = True,
+    jobs: Jobs | None = None,
+) -> FastAPI:
     """The endpoints and the client's files, without the checks of `create_app`.
     `start=False` builds it without touching the disk, for `openapi`."""
     store: Store
     reader: Reader
-    jobs = Jobs()
+    runner: Runner
+    jobs = jobs or Jobs()
     rendering = threading.BoundedSemaphore(4)
     by_page: dict[str, dict[int, PageLayout]] = {}
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        nonlocal store, reader
+        nonlocal store, reader, runner
         store = Store(settings.data_dir)
         reader = Reader(store, jobs, settings)
+        runner = Runner(store, jobs, settings)
         reader.start()
+        runner.start()
         try:
             yield
         finally:
+            runner.close()
             reader.close()
 
     app = FastAPI(
@@ -212,6 +273,12 @@ def api(settings: Settings, *, static: Path | None = STATIC, start: bool = True)
     @app.exception_handler(Unknown)
     async def unknown(_: Request, exc: Unknown) -> Response:
         return JSONResponse({"detail": str(exc)}, status_code=404)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(_: Request, exc: RequestValidationError) -> Response:
+        """Where each problem is and what it is. What the request sent is never sent back."""
+        detail = [{"loc": list(e["loc"]), "msg": e["msg"], "type": e["type"]} for e in exc.errors()]
+        return JSONResponse({"detail": detail}, status_code=422)
 
     def ready(document: str) -> DocumentRow:
         row = store.row(document)
@@ -370,26 +437,83 @@ def api(settings: Settings, *, static: Path | None = STATIC, start: bool = True)
             spec = janus_pdf.load_spec(body.spec + "\n")
         except SpecError as error:
             return ExtractOut(problem=SpecProblem(message=str(error), line=error.line))
-        extraction = janus_pdf.extract(layer, spec)
-        return ExtractOut(
-            fields=[
-                FieldOut(
-                    path=r.path,
-                    status=r.status,
-                    value=plain(r.value),
-                    printed=r.printed,
-                    message=r.message,
-                    suggestions=list(r.suggestions),
-                    page=r.page,
-                    boxes=_boxes(r.anchors),
-                    candidates=[
-                        CandidateOut(page=c.page, printed=c.printed, boxes=_boxes(c.anchors))
-                        for c in r.candidates
-                    ],
-                )
-                for r in extraction.fields
-            ]
+        return ExtractOut(fields=fields_of(janus_pdf.extract(layer, spec)))
+
+    @app.post("/api/documents/{document}/pick")
+    def pick_document(document: DocumentId, body: PickIn) -> Pick:
+        """What the document prints inside a box, and each locator that finds exactly it again.
+        Every locator offered was run against the document first."""
+        layer = store.layer(ready(document).id)
+        if body.page > len(layer.pages):
+            raise HTTPException(404, "no such page")
+        return janus_pdf.pick(layer, body.page, body.box)
+
+    # --- Runs ------------------------------------------------------------------------------------
+
+    @app.get("/api/runs")
+    def list_runs() -> list[RunRow]:
+        """Every run, the last one started first. The client polls this while one is going."""
+        return [row_of(run) for run in store.runs()]
+
+    @app.post("/api/runs")
+    def start_run(body: RunIn) -> RunStarted:
+        """Queue a run of the spec over the documents. A spec that does not load starts none."""
+        try:
+            spec = janus_pdf.load_spec(body.spec + "\n")  # text, never a file name; see above
+        except SpecError as error:
+            return RunStarted(problem=SpecProblem(message=str(error), line=error.line))
+        documents = [ready(document) for document in dict.fromkeys(body.documents)]
+        fields = [f.path for f in spec.fields]
+        run = store.add_run(body.spec, body.name.strip(), documents, fields)
+        runner.wake()
+        return RunStarted(run=row_of(run))
+
+    @app.get("/api/runs/{run}")
+    def get_run(
+        run: RunId,
+        since: Annotated[
+            int, Query(ge=0, description="the `rev` of the answer the client has; 0 for none")
+        ] = 0,
+    ) -> RunOut:
+        """The run, and the documents that changed after `since` with what was read from them.
+        The client asks again with the `rev` it was given while the run is going, so each
+        document's fields are sent once."""
+        return runs.progress(store, run, since)
+
+    @app.post("/api/runs/{run}/stop")
+    def stop_run(run: RunId) -> RunRow:
+        """Stop the run now. The document it is reading is given up and waits again. What it
+        has read stays."""
+        return row_of(runner.stop(run))
+
+    @app.delete("/api/runs/{run}", status_code=204)
+    def delete_run(run: RunId) -> None:
+        """Remove the run and what it read. A run in progress is stopped first."""
+        runner.remove(run)
+
+    @app.get(
+        "/api/runs/{run}/export",
+        response_class=Response,
+        responses={200: {"content": {"text/csv": {}, "application/json": {}}}},
+    )
+    def export_run(run: RunId, format: Literal["csv", "json"] = "csv") -> Response:
+        """The run as a file: one CSV row for each value, or JSON with the spec's text. Both
+        give the document, the layer, the page and the boxes of every value."""
+        if format == "json":
+            data, kind = runs.export_json(store, run), "application/json"
+        else:
+            data, kind = runs.export_csv(store, run), "text/csv; charset=utf-8"
+        name = f"janus-run-{run[:12]}.{format}"
+        return Response(
+            data,
+            media_type=kind,
+            headers={"Content-Disposition": f'attachment; filename="{name}"'},
         )
+
+    @app.get("/api/compare/{a}/{b}")
+    def compare_runs(a: RunId, b: RunId) -> CompareOut:
+        """Two runs side by side, on the documents both read and the fields both have."""
+        return runs.compare(store, a, b)
 
     # --- Specs -----------------------------------------------------------------------------------
 

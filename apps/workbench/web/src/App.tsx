@@ -4,10 +4,14 @@ import logo from "../../../../assets/branding/janus-logo.webp";
 import { api } from "./api/client.ts";
 import type { DocumentRow } from "./api/client.ts";
 import { Announcer } from "./lib/announce.tsx";
+import { useLeaveGuard } from "./lib/drafts.ts";
 import { useLiveRun } from "./lib/liveRun.ts";
 import { keyName, ShortcutsProvider, useShortcutList, useShortcuts } from "./lib/shortcuts.tsx";
+import { Compare } from "./screens/Compare.tsx";
 import { Documents } from "./screens/Documents.tsx";
 import { Inspect } from "./screens/Inspect.tsx";
+import { Run } from "./screens/Run.tsx";
+import { Runs } from "./screens/Runs.tsx";
 import { SpecEditor } from "./screens/SpecEditor.tsx";
 import { Dialog } from "./ui/Dialog.tsx";
 import { Failure } from "./ui/Failure.tsx";
@@ -23,17 +27,33 @@ export function App() {
   );
 }
 
-const SCREEN = { documents: "Documents", inspect: "Inspect", spec: "Spec editor" };
+const SCREEN = {
+  documents: "Documents",
+  inspect: "Inspect",
+  spec: "Spec editor",
+  runs: "Runs",
+  run: "Run",
+  compare: "Compare",
+};
 
 function Shell() {
   const { route } = useNav();
-  const document = route.screen === "documents" ? null : route.document;
+  const document = route.screen === "inspect" || route.screen === "spec" ? route.document : null;
+  // What the screen is of: another document, run or pair of runs is another screen.
+  const place =
+    route.screen === "run"
+      ? route.run
+      : route.screen === "compare"
+        ? `${route.a}/${route.b}`
+        : document;
   const found = useDocument(document);
   const row = found.state === "found" ? found.row : null;
   const main = useRef<HTMLElement>(null);
   const [help, setHelp] = useState(false);
 
   useShortcuts([{ key: "?", does: "Show this list", run: () => setHelp(true) }]);
+  // The drafts live above the screens. While one of them is not stored, leaving the page asks.
+  useLeaveGuard();
 
   // A new screen has a new title, and the keyboard starts at its top. The first screen leaves
   // focus where the browser put it.
@@ -45,7 +65,7 @@ function Shell() {
   useEffect(() => {
     if (first.current) first.current = false;
     else main.current?.focus();
-  }, [route.screen, document]);
+  }, [route.screen, place]);
 
   return (
     <div className="shell">
@@ -64,6 +84,17 @@ function Shell() {
           <img src={logo} alt="" width={30} height={30} />
           <span>Janus workbench</span>
         </Link>
+        <nav className="places" aria-label="The workbench">
+          <Link
+            to={{ screen: "documents" }}
+            aria-current={route.screen === "documents" ? "page" : undefined}
+          >
+            Documents
+          </Link>
+          <Link to={{ screen: "runs" }} aria-current={route.screen === "runs" ? "page" : undefined}>
+            Runs
+          </Link>
+        </nav>
         {document !== null ? (
           <>
             <span className="bar-document" title={row?.name}>
@@ -97,9 +128,22 @@ function Shell() {
       </header>
       <main className="main" id="main" tabIndex={-1} ref={main}>
         {/* One live region for each screen. */}
-        <Announcer key={route.screen}>
+        <Announcer key={`${route.screen}:${place}`}>
           {route.screen === "documents" ? (
             <Documents />
+          ) : route.screen === "runs" ? (
+            <Runs />
+          ) : route.screen === "run" ? (
+            <Run key={route.run} run={route.run} document={route.document} field={route.field} />
+          ) : route.screen === "compare" ? (
+            <Compare
+              key={`${route.a}/${route.b}`}
+              a={route.a}
+              b={route.b}
+              changed={route.changed === true}
+              document={route.document}
+              field={route.field}
+            />
           ) : found.state === "loading" ? null : found.state === "found" &&
             found.row.status === "ready" ? (
             route.screen === "inspect" ? (
@@ -126,7 +170,8 @@ const ON_A_PAGE: readonly (readonly [string, string])[] = [
   ["Home End", "First and last box of the page"],
   ["Page Up, Page Down", "Previous and next page"],
   ["Enter, Space", "Choose the box, as a click does"],
-  ["Esc", "Leave the boxes; the page keeps the keyboard"],
+  ["Shift with ← → ↑ ↓", "Widen a region from the box to the next; Enter picks the region"],
+  ["Esc", "Let a region go; then leave the boxes, and the page keeps the keyboard"],
 ];
 
 /** Every shortcut that works on the screen that is open. */

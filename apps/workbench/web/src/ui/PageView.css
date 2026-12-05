@@ -66,6 +66,13 @@
   isolation: isolate;
 }
 
+/* Boxes that are only drawn. A click goes through them to what lies under them. */
+.pageview-marks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
 .pageview-boxes:focus-visible {
   outline: 3px solid #1f1c17;
   outline-offset: 2px;
@@ -93,6 +100,11 @@
   mix-blend-mode: multiply;
 }
 
+/* One of two readings of the same value. The other has a single border. */
+.pageview-box[data-look="twin"] {
+  border: 4px double currentColor;
+}
+
 .pageview-box[data-old] {
   border-style: dashed;
   opacity: 0.75;
@@ -111,12 +123,59 @@
   opacity: 1;
 }
 
+/* A letter at a corner of a box: which reading it is, in words and not in colour. */
+.pageview-tag {
+  position: absolute;
+  bottom: 100%;
+  left: -1px;
+  padding: 0 4px;
+  border-radius: 3px 3px 0 0;
+  background: #1f1c17;
+  color: #f6eedc;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 15px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* The second letter hangs under the right corner, so two boxes on one place show both. */
+.pageview-tag[data-at="right"] {
+  top: 100%;
+  right: -1px;
+  bottom: auto;
+  left: auto;
+  border-radius: 0 0 3px 3px;
+}
+
+/* A region being drawn with the pointer, or widened with the keyboard. */
+.pageview-band {
+  position: absolute;
+  z-index: 1;
+  box-sizing: border-box;
+  border: 2px dashed #1f1c17;
+  outline: 1px solid #fff;
+  background: rgb(31 28 23 / 0.08);
+  pointer-events: none;
+}
+
+.pageview[data-regions] {
+  touch-action: pan-y;
+}
+
+.pageview[data-drawing] {
+  cursor: crosshair;
+  user-select: none;
+}
+
 .pageview-label {
   position: absolute;
   z-index: 2;
+  /* PageView.tsx measures the label and sets where it is. */
+  top: 0;
+  left: 0;
   max-width: 60%;
   padding: 2px 7px;
-  transform: translateY(calc(-100% - 6px));
   border-radius: 3px;
   background: #1f1c17;
   color: #f6eedc;
@@ -126,10 +185,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   pointer-events: none;
-}
-
-.pageview-label[data-below="true"] {
-  transform: translateY(6px);
 }
 
 @media (prefers-reduced-motion: reduce) {

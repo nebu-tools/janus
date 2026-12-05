@@ -183,7 +183,23 @@ janus_pdf.compare(extraction, {"total": {"amount": "627.00"}})
 `janus_pdf.PyMuPDFParser(cache=directory)` writes each page to the directory as it is read, so a
 read that was stopped goes on where it stopped. A page is taken from the directory only for the
 same bytes and the same parser recipe. The parser deletes nothing there. A `SpecError` raised for a spec given as text has
-a `line`, counted from 1, when the error belongs to one line.
+a `line`, counted from 1, when the error belongs to one line. It is always a line of the text
+that holds something: an error at the end of the text is on the last such line.
+
+`pick` goes the other way, from a place on the page to a locator:
+
+```python
+found = janus_pdf.pick(layer, page=1, box=(430, 325, 470, 340))
+found.text  # "£391.20", the words whose centres are inside the box
+[offer.yaml for offer in found.offers]
+# ["{ label: Total due }", "{ region: {page: 1, box: [430.0, 325.0, 470.0, 340.0]} }"]
+found.offers[0].says  # "the value after the label 'Total due'"
+```
+
+Each offer is the body of a field, ready for a spec. `pick` runs every candidate against the
+layer first and offers only those that are extracted from exactly the words in the box. A
+`region` comes last and is always there when the box holds a word. `found.related` names text
+close by that a locator finds, such as the whole value a picked word belongs to.
 
 Each field gets one status:
 

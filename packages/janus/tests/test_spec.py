@@ -254,3 +254,37 @@ def test_spec_error_lines_for_a_group_broken_yaml_and_a_mapping():
     with pytest.raises(SpecError, match="no fields") as caught:
         load_spec("name: Empty\nfields: {}\n")
     assert caught.value.line is None
+
+
+@pytest.mark.parametrize(
+    ("text", "line"),
+    [
+        ("\tname: x\nfields:\n  a: { label: A }\n", 1),  # the first line
+        ("fields:\n  a: { label: A }\n  b: { label: [ }", 3),  # the last line
+        ("fields:\n  a: { label: A }\n  b: { label: [ }\n", 3),
+        ("fields:\n  a: { label: A }\n  b: [", 3),  # the end of the text
+        ("fields:\n  a: { label: A }\n  b: [\n", 3),
+        ("fields:\n  a: { label: A }\n  b: [\n\n\n", 3),  # blank lines after it
+        ("fields:\n  a: { label: A }\n  b: { label: 'B }\n", 3),  # a quote left open
+        ("fields: [", 1),
+    ],
+)
+def test_broken_yaml_names_a_line_that_the_text_has(text, line):
+    with pytest.raises(SpecError, match="not YAML") as caught:
+        load_spec(text)
+    assert caught.value.line == line
+    assert line <= len(text.rstrip().split("\n"))
+    # The column is in that line, or one past its end.
+    column = caught.value.column
+    assert column is not None and 1 <= column <= len(text.rstrip().split("\n")[line - 1]) + 1
+    # The message is one line and gives no line number of its own.
+    assert "\n" not in str(caught.value) and "line " not in str(caught.value)
+
+
+def test_an_error_at_the_end_of_the_text_says_so_in_plain_words():
+    with pytest.raises(SpecError) as caught:
+        load_spec("fields: [\n")
+    assert str(caught.value) == (
+        "the spec is not YAML or JSON: while parsing a flow node, expected the node content, "
+        "but found the end of the text"
+    )

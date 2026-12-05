@@ -1,4 +1,5 @@
-"""The worker processes, the command, the host check and the client's files."""
+"""The worker processes, the command, the host check, what a request may send and the
+client's files."""
 
 import json
 import os
@@ -6,13 +7,14 @@ import signal
 import socket
 import threading
 import time
+from dataclasses import replace
 
 import pytest
 from fastapi.testclient import TestClient
 
-from conftest import INVOICE, serve, upload
+from conftest import INVOICE, PDF, serve, upload
 from janus_workbench import cli
-from janus_workbench.app import create_app
+from janus_workbench.app import api, create_app
 from janus_workbench.jobs import JobCancelled, JobFailed, Jobs
 from janus_workbench.store import Store
 
@@ -240,3 +242,160 @@ def test_the_client_is_served_from_a_list_of_its_own_files(settings, tmp_path):
 def test_without_a_built_client_the_page_says_how_to_build_it(client):
     response = client.get("/")
     assert response.status_code == 503 and "pnpm build" in response.text
+
+
+# --- What a request may send -----------------------------------------------------------------
+
+HASH = "0" * 64
+JSON = {"content-type": "application/json"}
+# Every route that reads no file from its body, each with a path that passes its checks.
+ROUTES = [
+    ("GET", "/api/documents"),
+    ("DELETE", f"/api/documents/{HASH}"),
+    ("GET", f"/api/documents/{HASH}/inspect"),
+    ("GET", f"/api/documents/{HASH}/pages/1"),
+    ("GET", f"/api/documents/{HASH}/pages/1/image"),
+    ("POST", f"/api/documents/{HASH}/extract"),
+    ("POST", f"/api/documents/{HASH}/pick"),
+    ("GET", "/api/runs"),
+    ("POST", "/api/runs"),
+    ("GET", f"/api/runs/{HASH}"),
+    ("POST", f"/api/runs/{HASH}/stop"),
+    ("DELETE", f"/api/runs/{HASH}"),
+    ("GET", f"/api/runs/{HASH}/export"),
+    ("GET", f"/api/compare/{HASH}/{HASH}"),
+    ("GET", "/api/specs"),
+    ("GET", "/api/specs/a"),
+    ("PUT", "/api/specs/a"),
+    ("DELETE", "/api/specs/a"),
+    ("GET", "/"),
+]
+
+
+def test_the_routes_listed_here_are_all_the_routes(settings):
+    described = api(settings, start=False).openapi()["paths"]
+    count = sum(len(methods) for methods in described.values())
+    # The upload is the one route left out, and the client's files the one not described.
+    assert count == len(ROUTES) - 1 + 1
+
+
+@pytest.mark.parametrize(("method", "path"), ROUTES)
+def test_a_body_over_the_limit_is_refused_on_every_route(settings, method, path):
+    limit = settings.max_json_bytes
+    assert limit == 1024 * 1024
+    refusal = {"detail": f"the request body is larger than the limit of {limit} bytes"}
+    with serve(settings) as client:
+        large = b'{"spec": "' + b"x" * limit + b'"}'
+        answer = client.request(method, path, content=large, headers=JSON)
+        assert (answer.status_code, answer.json()) == (413, refusal)
+        assert answer.headers["x-content-type-options"] == "nosniff"
+        # A body sent in pieces, with no length named, is counted as it comes.
+        pieces = client.request(method, path, content=iter([large[:1000], large[1000:]]))
+        assert (pieces.status_code, pieces.json()) == (413, refusal)
+        # A body of exactly the limit is read. What it holds is another matter.
+        fits = client.request(method, path, content=b" " * limit, headers=JSON)
+        assert fits.status_code != 413
+
+
+def test_a_spec_as_long_as_a_spec_may_be_fits_the_limit(settings):
+    with serve(settings) as client:
+        text = "fields:\n  number: { label: Invoice No. }\n" + "# é\n" * 49_000
+        assert 190_000 < len(text) <= 200_000
+        saved = client.put("/api/specs/long", json={"text": text})
+        assert saved.status_code == 200
+        assert client.get("/api/specs/long").json()["text"] == text
+
+
+def test_the_upload_keeps_its_own_limit(settings):
+    with serve(replace(settings, max_json_bytes=100)) as client:
+        pdf = INVOICE.read_bytes()
+        assert len(pdf) > 100
+        sent = client.post("/api/documents", content=pdf, headers=PDF)
+        assert sent.status_code == 201
+
+
+def test_many_small_streamed_chunks_count_in_linear_time():
+    import asyncio
+    import time
+
+    from janus_workbench.app import _BodyLimit
+
+    seen = b""
+
+    async def inner(_scope, receive, _send):
+        nonlocal seen
+        seen = (await receive())["body"]
+
+    async def run(count: int) -> float:
+        remaining = count
+
+        async def receive():
+            nonlocal remaining
+            remaining -= 1
+            return {"type": "http.request", "body": b"x", "more_body": remaining > 0}
+
+        async def send(_message):
+            pass
+
+        start = time.monotonic()
+        await _BodyLimit(inner, 1024 * 1024)(
+            {"type": "http", "method": "PUT", "path": "/api/specs/a", "headers": []},
+            receive,
+            send,
+        )
+        return time.monotonic() - start
+
+    elapsed = asyncio.run(run(40_000))
+    assert len(seen) == 40_000
+    assert elapsed < 1.0, f"expected linear-time chunk accounting, took {elapsed:.3f}s"
+
+
+SECRET = "s3cret-" + "z" * 300
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body", "where"),
+    [
+        ("POST", f"/api/documents/{HASH}/extract", {"spec": 5, SECRET: SECRET}, ["body", "spec"]),
+        ("POST", f"/api/documents/{HASH}/extract", {"other": SECRET}, ["body", "spec"]),
+        ("POST", f"/api/documents/{HASH}/pick", {"page": SECRET, "box": [0, 0, 1, 1]}, ["body", "page"]),
+        ("POST", f"/api/documents/{HASH}/pick", {"page": 1, "box": [0, SECRET, 1, 1]}, ["body", "box", 1]),
+        ("POST", "/api/runs", {"spec": "a", "documents": [SECRET]}, ["body", "documents", 0]),
+        ("POST", "/api/runs", {"spec": "a", "name": SECRET, "documents": [HASH]}, ["body", "name"]),
+        ("PUT", "/api/specs/a", {"text": [SECRET]}, ["body", "text"]),
+        ("PUT", f"/api/specs/{SECRET}", {"text": "a"}, ["path", "name"]),
+        ("GET", f"/api/runs/{SECRET}", None, ["path", "run"]),
+        ("GET", f"/api/runs/{HASH}?since={SECRET}", None, ["query", "since"]),
+        ("POST", f"/api/runs/{SECRET}/stop", None, ["path", "run"]),
+        ("DELETE", f"/api/runs/{SECRET}", None, ["path", "run"]),
+        ("GET", f"/api/runs/{HASH}/export?format={SECRET}", None, ["query", "format"]),
+        ("GET", f"/api/compare/{HASH}/{SECRET}", None, ["path", "b"]),
+        ("GET", f"/api/documents/{SECRET}/inspect", None, ["path", "document"]),
+        ("GET", f"/api/documents/{HASH}/inspect?find={'f' * 501}", None, ["query", "find"]),
+    ],
+)  # fmt: skip
+def test_a_validation_error_names_the_place_and_the_problem_and_echoes_nothing(
+    client, method, path, body, where
+):
+    answer = client.request(method, path, json=body)
+    assert answer.status_code == 422, answer.text
+    assert "s3cret" not in answer.text and "f" * 20 not in answer.text
+    detail = answer.json()["detail"]
+    assert where in [problem["loc"] for problem in detail]
+    for problem in detail:
+        assert set(problem) == {"loc", "msg", "type"} and problem["msg"]
+
+
+def test_json_that_does_not_parse_is_answered_without_its_text(client):
+    broken = '{"spec": "' + SECRET
+    answer = client.post(f"/api/documents/{HASH}/extract", content=broken, headers=JSON)
+    assert answer.status_code == 422 and "s3cret" not in answer.text
+    (problem,) = answer.json()["detail"]
+    assert problem["type"] == "json_invalid" and problem["loc"][0] == "body"
+
+
+def test_an_invalid_body_of_a_megabyte_is_answered_in_a_few_hundred_bytes(client):
+    large = {"x" * 500_000: 1, "y": "z" * 500_000}
+    for method, path in (("POST", f"/api/documents/{HASH}/extract"), ("POST", "/api/runs")):
+        answer = client.request(method, path, json=large)
+        assert answer.status_code == 422 and len(answer.content) < 500, len(answer.content)
