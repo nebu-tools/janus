@@ -6,18 +6,11 @@ import type { RunRow } from "../api/client.ts";
 import { useAnnounce } from "../lib/announce.tsx";
 import { formatSeconds } from "../lib/format.ts";
 import { useLiveRun } from "../lib/liveRun.ts";
-import {
-  countsSaid,
-  dealtWith,
-  going,
-  runState,
-  specNamed,
-  startedAt,
-  STATUSES,
-} from "../lib/runs.ts";
+import { countsSaid, going, runState, specNamed, startedAt, STATUSES } from "../lib/runs.ts";
 import { useShortcuts } from "../lib/shortcuts.tsx";
 import { Failure, Old } from "../ui/Failure.tsx";
 import { Link, useNav } from "../ui/nav.tsx";
+import { SideScroll } from "../ui/SideScroll.tsx";
 import { TONE } from "./Fields.tsx";
 
 export function Runs() {
@@ -175,140 +168,149 @@ export function Runs() {
           </p>
         </div>
       ) : (
-        <table className="doctable runtable" ref={table} data-stale={list.stale && error !== null}>
-          <caption className="visually-hidden">Runs, the last one started first</caption>
-          <thead>
-            <tr>
-              <th scope="col">
-                <span className="visually-hidden">Compare</span>
-              </th>
-              <th scope="col">Started</th>
-              <th scope="col">Spec</th>
-              <th scope="col" className="num">
-                Documents
-              </th>
-              <th scope="col">Fields by status</th>
-              <th scope="col" className="num">
-                Time
-              </th>
-              <th scope="col">State</th>
-              <th scope="col">
-                <span className="visually-hidden">Actions</span>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => (
-              <tr key={row.id} data-status={row.status ?? "queued"}>
-                <td className="pick">
-                  <input
-                    type="checkbox"
-                    aria-label={`Choose the run of ${specNamed(row)} started ${startedAt(row)} for comparing`}
-                    checked={chosen.includes(row.id)}
-                    onChange={() => choose(row.id)}
-                  />
-                </td>
-                <th scope="row">
-                  <Link to={{ screen: "run", run: row.id }} className="docname">
-                    {startedAt(row)}
-                  </Link>
+        <SideScroll className="runs-wrap">
+          <table
+            className="doctable runtable"
+            ref={table}
+            data-stale={list.stale && error !== null}
+          >
+            <caption className="visually-hidden">Runs, the last one started first</caption>
+            <thead>
+              <tr>
+                <th scope="col" className="stay pick">
+                  <span className="visually-hidden">Compare</span>
                 </th>
-                <td>
-                  <span className="runspec">{specNamed(row)}</span>
-                  <code className="quiet runhash" title={row.spec}>
-                    {row.spec.slice(0, 8)}
-                  </code>
-                </td>
-                <td className="num">
-                  {going(row)
-                    ? `${dealtWith(row)} of ${row.documents.length}`
-                    : row.documents.length}
-                </td>
-                <td>
-                  <span className="counts">
-                    {STATUSES.filter((status) => (row.counts?.[status] ?? 0) > 0).map((status) => (
-                      <span key={status} className="tag" data-tone={TONE[status]}>
-                        {row.counts?.[status]} {status}
+                <th scope="col" className="stay started">
+                  Started
+                </th>
+                <th scope="col">Spec</th>
+                <th scope="col" className="num">
+                  Documents
+                </th>
+                <th scope="col">Fields by status</th>
+                <th scope="col" className="num">
+                  Time
+                </th>
+                <th scope="col">State</th>
+                <th scope="col">
+                  <span className="visually-hidden">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr key={row.id} data-status={row.status ?? "queued"}>
+                  <td className="stay pick">
+                    <input
+                      type="checkbox"
+                      aria-label={`Choose the run of ${specNamed(row)} started ${startedAt(row)} for comparing`}
+                      checked={chosen.includes(row.id)}
+                      onChange={() => choose(row.id)}
+                    />
+                  </td>
+                  <th scope="row" className="stay started">
+                    <Link to={{ screen: "run", run: row.id }} className="docname">
+                      {startedAt(row)}
+                    </Link>
+                  </th>
+                  <td>
+                    <span className="runspec">{specNamed(row)}</span>
+                    <code className="quiet runhash" title={row.spec}>
+                      {row.spec.slice(0, 8)}
+                    </code>
+                  </td>
+                  <td className="num">{going(row) ? `${row.ended} of ${row.total}` : row.total}</td>
+                  <td>
+                    <span className="counts">
+                      {STATUSES.filter((status) => (row.counts?.[status] ?? 0) > 0).map(
+                        (status) => (
+                          <span key={status} className="tag" data-tone={TONE[status]}>
+                            {row.counts?.[status]} {status}
+                          </span>
+                        ),
+                      )}
+                    </span>
+                  </td>
+                  <td className="num">{formatSeconds(row.seconds ?? 0)}</td>
+                  <td className="status">
+                    {going(row) ? (
+                      <span className="progress">
+                        <progress
+                          max={row.total}
+                          value={row.ended}
+                          aria-label={`Documents read by the run of ${specNamed(row)}`}
+                        />
+                        <span className="quiet">{runState(row)}</span>
                       </span>
-                    ))}
-                  </span>
-                </td>
-                <td className="num">{formatSeconds(row.seconds ?? 0)}</td>
-                <td className="status">
-                  {going(row) ? (
-                    <span className="progress">
-                      <progress
-                        max={row.documents.length}
-                        value={dealtWith(row)}
-                        aria-label={`Documents read by the run of ${specNamed(row)}`}
-                      />
-                      <span className="quiet">{runState(row)}</span>
-                    </span>
-                  ) : (
-                    <span className="state" data-tone={row.status === "done" ? "good" : undefined}>
-                      {runState(row)}
-                    </span>
-                  )}
-                </td>
-                <td className="actions">
-                  {going(row) ? (
-                    <button
-                      type="button"
-                      className="button"
-                      aria-label={`Stop the run of ${specNamed(row)} started ${startedAt(row)}`}
-                      onClick={() => void stop(row)}
-                    >
-                      Stop
-                    </button>
-                  ) : null}
-                  {asking === row.id ? (
-                    <>
-                      <span className="quiet">Remove it?</span>
+                    ) : (
+                      <span
+                        className="state"
+                        data-tone={row.status === "done" ? "good" : undefined}
+                      >
+                        {runState(row)}
+                      </span>
+                    )}
+                  </td>
+                  <td className="actions">
+                    {going(row) ? (
                       <button
-                        key="yes"
                         type="button"
                         className="button"
-                        autoFocus
+                        aria-label={`Stop the run of ${specNamed(row)} started ${startedAt(row)}`}
+                        onClick={() => void stop(row)}
+                      >
+                        Stop
+                      </button>
+                    ) : null}
+                    {asking === row.id ? (
+                      <>
+                        <span className="quiet">Remove it?</span>
+                        <button
+                          key="yes"
+                          type="button"
+                          className="button"
+                          autoFocus
+                          data-remove={row.id}
+                          aria-label={`Yes, remove the run started ${startedAt(row)}`}
+                          onClick={() => void remove(row)}
+                        >
+                          Remove
+                        </button>
+                        <button
+                          key="keep"
+                          type="button"
+                          className="button"
+                          onClick={() => setAsking(null)}
+                        >
+                          Keep
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        key="remove"
+                        type="button"
+                        className="button"
                         data-remove={row.id}
-                        aria-label={`Yes, remove the run started ${startedAt(row)}`}
-                        onClick={() => void remove(row)}
+                        aria-label={`Remove the run of ${specNamed(row)} started ${startedAt(row)}`}
+                        onClick={() => {
+                          fail(row.id, null);
+                          setAsking(row.id);
+                        }}
                       >
                         Remove
                       </button>
-                      <button
-                        key="keep"
-                        type="button"
-                        className="button"
-                        onClick={() => setAsking(null)}
-                      >
-                        Keep
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      key="remove"
-                      type="button"
-                      className="button"
-                      data-remove={row.id}
-                      aria-label={`Remove the run of ${specNamed(row)} started ${startedAt(row)}`}
-                      onClick={() => {
-                        fail(row.id, null);
-                        setAsking(row.id);
-                      }}
-                    >
-                      Remove
-                    </button>
-                  )}
-                  {failed.has(row.id) ? (
-                    <p className="rowerror" role="alert">
-                      {failed.get(row.id)}
-                    </p>
-                  ) : null}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+                    )}
+                    {failed.has(row.id) ? (
+                      <p className="rowerror" role="alert">
+                        {failed.get(row.id)}
+                      </p>
+                    ) : null}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </SideScroll>
       )}
       {rows !== null && rows.length > 0 ? (
         <p className="quiet documents-foot">

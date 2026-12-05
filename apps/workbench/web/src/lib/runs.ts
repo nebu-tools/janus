@@ -1,5 +1,5 @@
 // Words and small sums for runs, shared by the screens that show them.
-import type { FieldOut, RunDocument, RunRow } from "../api/client.ts";
+import type { FieldOut, RunDocument, RunOut, RunRow } from "../api/client.ts";
 
 export const STATUSES = [
   "extracted",
@@ -13,9 +13,38 @@ export const STATUSES = [
 export const going = (run: Pick<RunRow, "status">) =>
   run.status === "queued" || run.status === "running" || run.status === undefined;
 
-/** How many documents a run has dealt with: read, or failed on. */
-export const dealtWith = (run: RunRow) =>
-  run.documents.filter((d) => d.status === "done" || d.status === "failed").length;
+/** A run as a screen holds it: every document, and what was read from each one that is done.
+ * The server sends the whole of it once and then only what changed. */
+export interface RunView {
+  run: RunRow;
+  fields: readonly string[];
+  spec_text: string;
+  documents: readonly RunDocument[];
+  results: Readonly<Record<string, readonly FieldOut[]>>;
+}
+
+/** What a screen holds of a run, with an answer of the server put into it. `have` is null for
+ * the first answer, which names every document. A later answer names the documents that
+ * changed since, and they take the place of the ones held, by their hashes. */
+export function merged(have: RunView | null, answer: RunOut): RunView {
+  if (have === null || have.run.id !== answer.run.id) {
+    return {
+      run: answer.run,
+      fields: answer.fields,
+      spec_text: answer.spec_text ?? "",
+      documents: answer.documents,
+      results: answer.results,
+    };
+  }
+  const changed = new Map(answer.documents.map((d) => [d.id, d]));
+  return {
+    run: answer.run,
+    fields: answer.fields,
+    spec_text: answer.spec_text ?? have.spec_text,
+    documents: have.documents.map((d) => changed.get(d.id) ?? d),
+    results: { ...have.results, ...answer.results },
+  };
+}
 
 /** A run's counts in words: "8 extracted, 2 missing". Empty when nothing was read. */
 export function countsSaid(counts: Readonly<Record<string, number>> | undefined): string {
@@ -26,8 +55,7 @@ export function countsSaid(counts: Readonly<Record<string, number>> | undefined)
 
 /** What a run is doing, in words. */
 export function runState(run: RunRow): string {
-  const total = run.documents.length;
-  const of = `${dealtWith(run)} of ${total} ${total === 1 ? "document" : "documents"}`;
+  const of = `${run.ended} of ${run.total} ${run.total === 1 ? "document" : "documents"}`;
   switch (run.status ?? "queued") {
     case "queued":
       return "Waiting";
@@ -41,7 +69,7 @@ export function runState(run: RunRow): string {
 }
 
 /** What a run has done with one document, in words. */
-export function documentState(run: RunRow, document: RunDocument): string {
+export function documentState(run: Pick<RunRow, "status">, document: RunDocument): string {
   switch (document.status ?? "waiting") {
     case "done":
       return "Read";

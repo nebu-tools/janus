@@ -53,7 +53,13 @@ async function failure(response: Response): Promise<ApiError> {
     const detail = (body as { detail?: unknown }).detail;
     if (typeof detail === "string") message = detail;
     else if (Array.isArray(detail)) {
-      message = detail.map((d: { msg?: unknown }) => String(d.msg ?? "")).join("; ");
+      // Each problem with the place it is in: "body.documents.0: …".
+      message = detail
+        .map((d: { loc?: unknown; msg?: unknown }) => {
+          const where = Array.isArray(d.loc) ? d.loc.join(".") : "";
+          return `${where}${where ? ": " : ""}${String(d.msg ?? "")}`;
+        })
+        .join("; ");
     }
   } catch {
     // The body was not JSON; the status says enough.
@@ -150,8 +156,10 @@ export const api = {
   runs: (signal?: AbortSignal) => call<RunRow[]>("/api/runs", signal ? { signal } : {}),
   startRun: (text: string, name: string, documents: readonly string[]) =>
     call<RunStarted>("/api/runs", json("POST", { spec: text, name, documents })),
-  run: (run: string, signal?: AbortSignal) =>
-    call<RunOut>(`/api/runs/${run}`, signal ? { signal } : {}),
+  /** The run, with the documents that changed after `since`: the `rev` of the answer the
+   * caller has, or 0 for the whole run. */
+  run: (run: string, since: number, signal?: AbortSignal) =>
+    call<RunOut>(`/api/runs/${run}?since=${since}`, signal ? { signal } : {}),
   stopRun: (run: string) => call<RunRow>(`/api/runs/${run}/stop`, { method: "POST" }),
   deleteRun: (run: string) => call<void>(`/api/runs/${run}`, { method: "DELETE" }),
   exportRun: (run: string, format: "csv" | "json") =>

@@ -1465,6 +1465,62 @@ kbd + kbd {
   gap: 12px;
 }
 
+/* --- A table that scrolls sideways ---------------------------------------------------------- */
+
+.sidescroll {
+  position: relative;
+  max-width: 100%;
+}
+
+.sidescroll-box {
+  overflow-x: auto;
+}
+
+/* Collapsed borders belong to the table and would move away under a cell that stays. */
+.sidescroll table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+/* The first column stays while the rest moves under it. */
+.sidescroll .stay {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--stay, var(--paper));
+}
+
+/* More lies beyond an edge: a shadow at the right edge of the box, and one beside the column
+   that stays once something is under it. */
+.sidescroll[data-more-right]::after,
+.sidescroll[data-more-left] .stay:not(.pick)::after {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 14px;
+  background: linear-gradient(to var(--to, left), rgb(40 30 10 / 0.22), transparent);
+  content: "";
+  pointer-events: none;
+}
+
+.sidescroll[data-more-right]::after {
+  right: 0;
+  z-index: 2;
+}
+
+.sidescroll[data-more-left] .stay:not(.pick)::after {
+  bottom: -1px;
+  left: 100%;
+  --to: right;
+}
+
+@media (prefers-color-scheme: dark) {
+  .sidescroll[data-more-right]::after,
+  .sidescroll[data-more-left] .stay:not(.pick)::after {
+    background: linear-gradient(to var(--to, left), rgb(0 0 0 / 0.75), transparent);
+  }
+}
+
 /* --- Runs ----------------------------------------------------------------------------------- */
 
 /* The runs use the look of the documents' table. Its columns take the width of what they
@@ -1488,7 +1544,19 @@ kbd + kbd {
 
 .runtable .pick {
   width: 34px;
+  min-width: 34px;
+  max-width: 34px;
   padding-right: 0;
+}
+
+/* The start of a run stays beside its checkbox, which stays at the edge. */
+.runtable .started {
+  left: 34px;
+}
+
+.runs-wrap {
+  max-width: 1100px;
+  margin: 0 auto;
 }
 
 .runtable .pick input {
@@ -1576,15 +1644,20 @@ kbd + kbd {
 }
 
 .grid-wrap {
-  max-width: 100%;
-  overflow-x: auto;
+  overflow: hidden;
   border: 1px solid var(--rule);
   border-radius: 6px;
   background: var(--raised);
+  --stay: var(--raised);
 }
 
-.grid-wrap:focus-visible {
-  outline-offset: 1px;
+.grid-wrap .sidescroll-box {
+  /* A cell the keyboard comes to is brought out from under the column that stays. */
+  scroll-padding-left: 230px;
+}
+
+.grid-wrap .sidescroll-box:focus-visible {
+  outline-offset: -2px;
 }
 
 .grid {
@@ -1623,9 +1696,11 @@ kbd + kbd {
 .grid tbody th {
   max-width: 220px;
   padding: 7px 10px;
-  overflow: hidden;
   font-weight: 600;
-  text-overflow: ellipsis;
+}
+
+.grid .docname {
+  max-width: 200px;
 }
 
 .grid .cellbutton {
@@ -1682,6 +1757,29 @@ kbd + kbd {
   font-family: var(--mono);
   font-size: 12.5px;
   line-height: 1.6;
+}
+
+/* The pages beside the table. */
+.pages {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--sunk);
+}
+
+.pages > .scroller-frame,
+.pages > .pages-hint {
+  flex: 1 1 0;
+}
+
+.pages > .notice {
+  margin: 10px 12px;
+}
+
+/* The way back to the table is needed only where the pages lie under it. */
+.pages-back {
+  display: none;
 }
 
 /* Where the pages will be, while no cell is open or the pages are on their way. */
@@ -1854,9 +1952,22 @@ kbd + kbd {
     border-right: none;
   }
 
+  .pages {
+    border-top: 1px solid var(--rule);
+  }
+
+  .pages > .scroller-frame {
+    flex: none;
+  }
+
+  .pages-back {
+    display: block;
+    align-self: start;
+    margin: 10px 16px;
+  }
+
   .pages-hint {
     padding: 24px 16px;
-    border-top: 1px solid var(--rule);
   }
 
   .readings {
@@ -1868,19 +1979,18 @@ kbd + kbd {
   }
 
   /* The runs scroll sideways as one table. No cell breaks its words to fit. */
-  .runtable {
-    display: block;
-    overflow-x: auto;
-  }
-
   .runtable th,
   .runtable td,
   .runtable .docname {
     white-space: nowrap;
   }
 
-  .runtable th:first-child {
-    min-width: 0;
+  .grid .docname {
+    max-width: 130px;
+  }
+
+  .grid-wrap .sidescroll-box {
+    scroll-padding-left: 160px;
   }
 
   .runtable .counts {
@@ -1920,6 +2030,16 @@ kbd + kbd {
 
   .doctable th:first-child {
     min-width: 200px;
+  }
+
+  /* The runs scroll in their own box, where the start of a run stays. */
+  .runtable {
+    display: table;
+    overflow: visible;
+  }
+
+  .runtable th:first-child {
+    min-width: 34px;
   }
 }
 

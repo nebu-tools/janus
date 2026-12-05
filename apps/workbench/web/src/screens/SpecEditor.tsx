@@ -11,7 +11,7 @@ import type {
   SpecRow,
 } from "../api/client.ts";
 import { useAnnounce } from "../lib/announce.tsx";
-import { unsaved as holdsUnsaved, useDraft, useKept } from "../lib/drafts.ts";
+import { unsaved as holdsUnsaved, useDraft } from "../lib/drafts.ts";
 import type { Kept } from "../lib/drafts.ts";
 import { fieldLabel, groupFields, outcome } from "../lib/fields.ts";
 import { insertLocator } from "../lib/insertLocator.ts";
@@ -59,10 +59,10 @@ interface Opening {
 
 export function SpecEditor({ document }: { document: DocumentRow }) {
   const announce = useAnnounce();
-  const { draft, setDraft, other, loadOther, keepMine, unstored, dismissUnstored } = useDraft(
+  // The text is the owner's: this screen holds none of its own, so it can go and come back.
+  const { draft, setDraft, other, loadOther, keepMine, unstored, kept, keep, drop } = useDraft(
     document.id,
   );
-  const { kept, keep, drop } = useKept(document.id);
   const [note, setNote] = useState("");
   const [unsaved, setUnsaved] = useState<string | null>(null);
   const [listOpen, setListOpen] = useState(false);
@@ -82,7 +82,7 @@ export function SpecEditor({ document }: { document: DocumentRow }) {
     [],
   );
   const pages = loaded.shown?.output.pages ?? NO_PAGES;
-  const { layouts, onRange, unread, again: readAgain } = usePageLayouts(document.id);
+  const { layouts, printed, onRange, unread, again: readAgain } = usePageLayouts(document.id);
   const locate = useLocate(document.id);
 
   const specs = useLiveRun<"all", SpecRow[]>(
@@ -353,8 +353,8 @@ export function SpecEditor({ document }: { document: DocumentRow }) {
         {other !== null ? (
           <div className="bar-note" role="alert" data-testid="other-tab">
             <p>
-              Another tab changed the unsaved text of this document. This tab has stopped storing
-              its own.
+              Another tab holds other unsaved text for this document. Both texts are kept until you
+              choose one.
             </p>
             <button type="button" className="button" onClick={loadOther}>
               Load the other tab's text
@@ -364,15 +364,11 @@ export function SpecEditor({ document }: { document: DocumentRow }) {
             </button>
           </div>
         ) : null}
-        {unstored ? (
-          <div className="bar-note" role="alert" data-testid="unstored">
-            <p>
-              The browser cannot store unsaved text. It is kept only while this page stays open.
-            </p>
-            <button type="button" className="button" onClick={dismissUnstored}>
-              Understood
-            </button>
-          </div>
+        {unstored !== null ? (
+          <p className="bar-note" role="alert" data-testid="unstored">
+            This text is not stored: {unstored}. It stays here while this page is open, and the
+            browser asks before the page is closed or loaded again.
+          </p>
         ) : null}
         <Editor
           ref={editor}
@@ -494,6 +490,7 @@ export function SpecEditor({ document }: { document: DocumentRow }) {
           pages={pages}
           image={image}
           boxes={boxes}
+          printed={printed}
           onRange={onRange}
           onBoxActive={onBoxActive}
           onBoxChoose={onBoxChoose}

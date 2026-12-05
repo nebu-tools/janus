@@ -40,7 +40,9 @@ def ended(client, run: str) -> dict:
 
 class Held(Jobs):
     """Worker processes as they are, except that the extraction of one document is a process
-    that sleeps for a minute: a document that takes far too long."""
+    that sleeps for a minute: a document that takes far too long. Every other job gets at
+    least half a minute, so a short deadline in a test fails the slow document and no other,
+    however busy the machine is."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -51,7 +53,7 @@ class Held(Jobs):
         if fn is work.extract_fields and self.slow is not None and self.slow in args[0]:
             self.entered.set()
             return super().run(time.sleep, 60, deadline=deadline, cancel=cancel)
-        return super().run(fn, *args, deadline=deadline, cancel=cancel)
+        return super().run(fn, *args, deadline=max(deadline, 30), cancel=cancel)
 
 
 class Gated(Jobs):

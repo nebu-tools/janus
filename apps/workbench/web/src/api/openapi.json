@@ -928,6 +928,11 @@
             "title": "Name",
             "type": "string"
           },
+          "rev": {
+            "default": 0,
+            "title": "Rev",
+            "type": "integer"
+          },
           "seconds": {
             "anyOf": [
               {
@@ -992,8 +997,15 @@
         "type": "object"
       },
       "RunOut": {
-        "description": "A run with what it read: the spec's text, the spec's fields in order, and each\ndocument's fields with their cells, by the document's hash.",
+        "description": "A run, and what changed in it after the `rev` the client named.\n\n`documents` are the documents that changed since then, in the run's order, and `results`\nwhat was read from those of them that are done, by the document's hash. A client that\nnames no `rev` gets every document and the spec's text. One that names the `rev` of its\nlast answer gets only what is new, and merges it by the documents' hashes.",
         "properties": {
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/RunDocument"
+            },
+            "title": "Documents",
+            "type": "array"
+          },
           "fields": {
             "items": {
               "type": "string"
@@ -1015,36 +1027,40 @@
             "$ref": "#/components/schemas/RunRow"
           },
           "spec_text": {
-            "title": "Spec Text",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spec Text"
           }
         },
         "required": [
           "run",
-          "spec_text",
           "fields",
+          "spec_text",
+          "documents",
           "results"
         ],
         "title": "RunOut",
         "type": "object"
       },
       "RunRow": {
-        "description": "One run of one spec over one or more documents.",
+        "description": "A run in short, as the list of runs shows it. Its documents are counted, not listed.",
         "properties": {
           "counts": {
             "additionalProperties": {
               "type": "integer"
             },
-            "default": {},
             "title": "Counts",
             "type": "object"
           },
-          "documents": {
-            "items": {
-              "$ref": "#/components/schemas/RunDocument"
-            },
-            "title": "Documents",
-            "type": "array"
+          "ended": {
+            "title": "Ended",
+            "type": "integer"
           },
           "id": {
             "title": "Id",
@@ -1054,8 +1070,11 @@
             "title": "Order",
             "type": "integer"
           },
+          "rev": {
+            "title": "Rev",
+            "type": "integer"
+          },
           "seconds": {
-            "default": 0.0,
             "title": "Seconds",
             "type": "number"
           },
@@ -1072,7 +1091,6 @@
             "type": "string"
           },
           "status": {
-            "default": "queued",
             "enum": [
               "queued",
               "running",
@@ -1081,6 +1099,10 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
           }
         },
         "required": [
@@ -1089,7 +1111,12 @@
           "started",
           "spec",
           "spec_name",
-          "documents"
+          "status",
+          "total",
+          "ended",
+          "seconds",
+          "counts",
+          "rev"
         ],
         "title": "RunRow",
         "type": "object"
@@ -1959,6 +1986,7 @@
         "summary": "Delete Run"
       },
       "get": {
+        "description": "The run, and the documents that changed after `since` with what was read from them.\nThe client asks again with the `rev` it was given while the run is going, so each\ndocument's fields are sent once.",
         "operationId": "get_run",
         "parameters": [
           {
@@ -1971,6 +1999,19 @@
               "pattern": "^[0-9a-f]{64}$",
               "title": "Run",
               "type": "string"
+            }
+          },
+          {
+            "description": "the `rev` of the answer the client has; 0 for none",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "the `rev` of the answer the client has; 0 for none",
+              "minimum": 0,
+              "title": "Since",
+              "type": "integer"
             }
           }
         ],
@@ -2055,7 +2096,7 @@
     },
     "/api/runs/{run}/stop": {
       "post": {
-        "description": "Stop the run after the document it is reading. What it has read stays.",
+        "description": "Stop the run now. The document it is reading is given up and waits again. What it\nhas read stays.",
         "operationId": "stop_run",
         "parameters": [
           {

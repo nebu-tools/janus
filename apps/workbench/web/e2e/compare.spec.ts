@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 
 import { noRuns, ran, ready } from "./examples.ts";
-import { announcer, tabTo } from "./steps.ts";
+import { announcer, scrollSide, sideScroll, tabTo } from "./steps.ts";
 
 // Against A, B reads `number` and `total` the same, `date` as another value (text, not a
 // date), `customer` with another status, and each has a field the other lacks.
@@ -236,4 +236,43 @@ test("compare with the keyboard, from the list of runs", async ({ page, request 
   const help = page.getByRole("dialog", { name: "Keyboard shortcuts" });
   await expect(help).toContainText("Next cell that differs");
   await expect(help).toContainText("Show only the cells that differ, or all");
+});
+
+test.describe("in a narrow window", () => {
+  test.use({ viewport: { width: 620, height: 800 } });
+
+  test("a cell of a comparison brings both readings into view, and there is a way back", async ({
+    page,
+    request,
+  }) => {
+    const invoice = await ready(request, "invoice");
+    const a = await ran(request, A, [invoice], "Spec A");
+    const b = await ran(request, B, [invoice], "Spec B");
+    await page.goto(`/compare/${a}/${b}`);
+
+    // The table is wider than the window: the document's name stays, and a shadow says that
+    // there is more.
+    const wrap = page.locator(".grid-wrap");
+    await expect
+      .poll(() => sideScroll(wrap))
+      .toEqual({ left: false, right: true, wider: true, edge: 0 });
+    await scrollSide(wrap, "end");
+    await expect
+      .poll(() => sideScroll(wrap))
+      .toEqual({ left: true, right: false, wider: true, edge: 0 });
+    await expect(grid(page).getByRole("rowheader", { name: "invoice.pdf" })).toBeInViewport();
+
+    const total = cell(page, "total");
+    await total.click();
+    const boxes = page.getByRole("listbox", { name: /^Page 1, / });
+    await expect(boxes).toBeFocused();
+    await expect(page.getByRole("option", { name: /^Run A, total: / })).toBeInViewport();
+    await expect(page.getByRole("option", { name: /^Run A, total: / })).toHaveAttribute(
+      "data-active",
+      "true",
+    );
+    await page.getByRole("button", { name: "Back to the cell in the table" }).click();
+    await expect(total).toBeFocused();
+    await expect(total).toBeInViewport();
+  });
 });

@@ -1,54 +1,103 @@
-// Unsaved text in two tabs, and in a browser that cannot store it.
+// Unsaved text: across screens and documents, in two and three tabs, and in a browser that
+// cannot store it. Each test reads the text on screen, which is what a person would lose.
 import { expect, test } from "@playwright/test";
-import type { APIRequestContext, Page } from "@playwright/test";
+import type { APIRequestContext, BrowserContext, Page } from "@playwright/test";
 
 import { ready } from "./examples.ts";
 import { specText, write } from "./steps.ts";
 
 const editor = (page: Page) => page.getByRole("textbox", { name: "Spec, in YAML" });
 const bar = (page: Page) => page.getByTestId("other-tab");
+const note = (page: Page) => page.getByTestId("unstored");
 const stored = (page: Page, id: string) =>
   page.evaluate(
     (key) => (JSON.parse(localStorage.getItem(key) ?? "null") as { text: string } | null)?.text,
     `janus.draft.${id}`,
   );
+const storedAside = (page: Page, id: string) =>
+  page.evaluate(
+    (key) =>
+      (JSON.parse(localStorage.getItem(key) ?? "[]") as { text: string }[]).map((k) => k.text),
+    `janus.kept.${id}`,
+  );
 
-const SENTENCE =
-  "The browser cannot store unsaved text. It is kept only while this page stays open.";
+/** The editor shows exactly this text. */
+const shows = (page: Page, text: string) => expect.poll(() => specText(page)).toBe(text);
+
+/** Go to another screen and come back. The editor is taken down and put up again. */
+const away = async (page: Page) => {
+  await page.getByRole("link", { name: "Inspect", exact: true }).click();
+  await expect(page.getByRole("region", { name: "What Janus read" })).toBeVisible();
+  await page.getByRole("link", { name: "Spec editor", exact: true }).click();
+  await expect(editor(page)).toBeVisible();
+};
+
+/** Tabs of one browser on the spec editor of one document, with nothing stored. */
+const tabs = async (context: BrowserContext, id: string, count: number) => {
+  const pages: Page[] = [];
+  for (let i = 0; i < count; i++) {
+    const page = await context.newPage();
+    await page.goto(`/d/${id}/spec`);
+    await expect(editor(page)).toBeVisible();
+    pages.push(page);
+  }
+  return pages;
+};
+
+/** Count the times the browser asks before the page is left, and let it leave. */
+const leaving = (page: Page) => {
+  const asked = { times: 0 };
+  page.on("dialog", (dialog) => {
+    if (dialog.type() === "beforeunload") asked.times += 1;
+    void dialog.accept();
+  });
+  return asked;
+};
+
+const FULL = () => {
+  Storage.prototype.setItem = () => {
+    throw new DOMException("full", "QuotaExceededError");
+  };
+};
+const DENIED = () => {
+  Object.defineProperty(window, "localStorage", {
+    get() {
+      throw new DOMException("denied", "SecurityError");
+    },
+  });
+};
 
 test("a second tab on the same document asks which text to keep", async ({ context, request }) => {
   const id = await ready(request, "invoice");
-  const a = await context.newPage();
-  await a.goto(`/d/${id}/spec`);
-  await a.evaluate(() => localStorage.clear());
-  await a.reload();
-  const b = await context.newPage();
-  await b.goto(`/d/${id}/spec`);
+  const [a, b] = (await tabs(context, id, 2)) as [Page, Page];
 
-  // A writes. B, which holds another text, shows the bar and stops writing.
+  // A writes. B holds another text and shows the bar. Both texts are kept.
   await write(a, "name: from tab A\n");
   await expect(bar(b)).toBeVisible();
   await expect(bar(b)).toHaveRole("alert");
   await expect(bar(a)).toHaveCount(0);
   await write(b, "name: from tab B\n");
-  await expect(editor(b)).toContainText("from tab B");
+  await shows(b, "name: from tab B\n");
   await expect(bar(b)).toBeVisible();
+  // The document's text is still A's, and B's is stored in a place of its own.
   expect(await stored(b, id)).toBe("name: from tab A\n");
-  // B wrote nothing, so A has nothing to ask.
+  await expect.poll(() => storedAside(b, id)).toEqual(["name: from tab B\n"]);
   await expect(bar(a)).toHaveCount(0);
+  await shows(a, "name: from tab A\n");
 
   // "Keep this text" stores B's text. Now A holds the other text and is asked.
   await bar(b).getByRole("button", { name: "Keep this text" }).click();
   await expect(bar(b)).toHaveCount(0);
   await expect.poll(() => stored(b, id)).toBe("name: from tab B\n");
   await expect(bar(a)).toBeVisible();
-  await expect(editor(a)).toContainText("from tab A");
+  await shows(a, "name: from tab A\n");
 
   // "Load the other tab's text" takes it. Both tabs hold one text and neither asks.
   await bar(a).getByRole("button", { name: "Load the other tab's text" }).click();
-  await expect(editor(a)).toContainText("from tab B");
+  await shows(a, "name: from tab B\n");
   await expect(bar(a)).toHaveCount(0);
   await expect(bar(b)).toHaveCount(0);
+  await expect.poll(() => storedAside(a, id)).toEqual([]);
 
   // Typing the other tab's text by hand ends the question too.
   await write(a, "name: third\n");
@@ -62,50 +111,231 @@ test("a second tab on the same document asks which text to keep", async ({ conte
   await write(b, "name: parts\n");
   await expect.poll(() => stored(b, other)).toBe("name: parts\n");
   await expect(bar(a)).toHaveCount(0);
-  await a.evaluate(() => localStorage.clear());
 });
 
-for (const [how, breakStorage] of [
-  [
-    "is full",
-    () => {
-      Storage.prototype.setItem = () => {
-        throw new DOMException("full", "QuotaExceededError");
-      };
-    },
-  ],
-  [
-    "is switched off",
-    () => {
-      Object.defineProperty(window, "localStorage", {
-        get() {
-          throw new DOMException("denied", "SecurityError");
-        },
-      });
-    },
-  ],
+test("text typed while two tabs differ is still there after another screen", async ({
+  context,
+  request,
+}) => {
+  const id = await ready(request, "invoice");
+  const [a, b] = (await tabs(context, id, 2)) as [Page, Page];
+  await write(a, "name: A\n");
+  await expect(bar(b)).toBeVisible();
+  await write(b, "name: B unique\n");
+  await shows(b, "name: B unique\n");
+
+  await away(b);
+  await shows(b, "name: B unique\n");
+  await expect(bar(b)).toBeVisible();
+  // Nothing was chosen, and A was not touched.
+  await shows(a, "name: A\n");
+  await expect(bar(a)).toHaveCount(0);
+
+  // Another document and back: the same.
+  const other = await ready(request, "parts-list");
+  await b.getByRole("link", { name: "Documents", exact: true }).click();
+  await b.getByRole("link", { name: "Write a spec for parts-list.pdf" }).click();
+  await shows(b, "");
+  await expect(bar(b)).toHaveCount(0);
+  expect(b.url()).toContain(other);
+  await b.getByRole("link", { name: "Documents", exact: true }).click();
+  await b.getByRole("link", { name: "Write a spec for invoice.pdf" }).click();
+  await shows(b, "name: B unique\n");
+  await expect(bar(b)).toBeVisible();
+});
+
+test("two tabs that differ show the same two texts after a reload", async ({
+  context,
+  request,
+}) => {
+  const id = await ready(request, "invoice");
+  const [a, b] = (await tabs(context, id, 2)) as [Page, Page];
+  await write(a, "name: A\n");
+  await expect(bar(b)).toBeVisible();
+  await write(b, "name: B unique\n");
+  await expect.poll(() => storedAside(b, id)).toEqual(["name: B unique\n"]);
+
+  // Everything is stored, so the browser does not ask.
+  const asked = leaving(b);
+  await b.reload();
+  expect(asked.times).toBe(0);
+  await shows(b, "name: B unique\n");
+  await expect(bar(b)).toBeVisible();
+  await a.reload();
+  await shows(a, "name: A\n");
+  await expect(bar(a)).toHaveCount(0);
+
+  // The choice is still open, and each answer does what it says.
+  await bar(b).getByRole("button", { name: "Load the other tab's text" }).click();
+  await shows(b, "name: A\n");
+  await expect(bar(b)).toHaveCount(0);
+});
+
+test("three tabs keep three texts until each has chosen", async ({ context, request }) => {
+  const id = await ready(request, "invoice");
+  const [a, b, c] = (await tabs(context, id, 3)) as [Page, Page, Page];
+  await write(a, "name: A\n");
+  await expect(bar(b)).toBeVisible();
+  await expect(bar(c)).toBeVisible();
+  await write(b, "name: B\n");
+  await write(c, "name: C\n");
+  await expect
+    .poll(async () => (await storedAside(a, id)).sort())
+    .toEqual(["name: B\n", "name: C\n"]);
+
+  // B keeps its text. A and C hold other texts and are asked. All three are on screen.
+  await bar(b).getByRole("button", { name: "Keep this text" }).click();
+  await expect(bar(a)).toBeVisible();
+  await expect(bar(c)).toBeVisible();
+  await expect(bar(b)).toHaveCount(0);
+  for (const page of [a, b, c]) await away(page);
+  await shows(a, "name: A\n");
+  await shows(b, "name: B\n");
+  await shows(c, "name: C\n");
+  await expect
+    .poll(async () => (await storedAside(a, id)).sort())
+    .toEqual(["name: A\n", "name: C\n"]);
+
+  // C takes B's text. A is still asked, and still shows its own after a reload.
+  await bar(c).getByRole("button", { name: "Load the other tab's text" }).click();
+  await shows(c, "name: B\n");
+  await a.reload();
+  await shows(a, "name: A\n");
+  await expect(bar(a)).toBeVisible();
+  await bar(a).getByRole("button", { name: "Keep this text" }).click();
+  await expect(bar(b)).toBeVisible();
+  await expect(bar(c)).toBeVisible();
+  await shows(b, "name: B\n");
+});
+
+test("text one tab saves is still on screen and stored in a tab that holds it unsaved", async ({
+  context,
+  request,
+}) => {
+  const id = await ready(request, "invoice");
+  const [a, b] = (await tabs(context, id, 2)) as [Page, Page];
+  const text = "name: Shared\nfields:\n  number: { label: Invoice No. }\n";
+  await write(a, text);
+  await bar(b).getByRole("button", { name: "Load the other tab's text" }).click();
+  await shows(b, text);
+
+  // A saves: its text is unsaved no longer and leaves the storage. B still holds it unsaved.
+  await a.getByRole("textbox", { name: "Spec name" }).fill("Shared draft");
+  await a.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(a.locator(".spec-foot")).toHaveText("Saved as Shared draft");
+  await shows(b, text);
+  await expect(bar(b)).toHaveCount(0);
+  await expect.poll(() => stored(b, id)).toBe(text);
+  await b.reload();
+  await shows(b, text);
+  await request.delete("/api/specs/Shared%20draft");
+});
+
+for (const [how, breakStorage, why] of [
+  ["is full", FULL, "the browser's storage is full"],
+  ["cannot be reached", DENIED, "the browser does not let this page use its storage"],
 ] as const) {
-  test(`storage that ${how} is said once`, async ({ page, request }) => {
+  test(`text is kept on screen and said to be unstored when storage ${how}`, async ({
+    page,
+    request,
+  }) => {
     const id = await ready(request, "invoice");
     await page.addInitScript(breakStorage);
     await page.goto(`/d/${id}/spec`);
-    await write(page, "name: not stored\n");
-    const note = page.getByTestId("unstored");
-    await expect(note).toHaveRole("alert");
-    await expect(note).toContainText(SENTENCE);
-    await expect(editor(page)).toContainText("not stored");
+    await expect(note(page)).toHaveCount(0);
+    await write(page, "name: Unstored unique\n");
+    await expect(note(page)).toHaveRole("alert");
+    await expect(note(page)).toHaveText(
+      `This text is not stored: ${why}. It stays here while this page is open, and the browser asks before the page is closed or loaded again.`,
+    );
+    await shows(page, "name: Unstored unique\n");
 
-    await note.getByRole("button", { name: "Understood" }).click();
-    await expect(note).toHaveCount(0);
-    // It is not said again: not for more text, and not for another document.
-    await write(page, "name: still not stored\n");
-    await expect(editor(page)).toContainText("still not stored");
-    await page.getByRole("link", { name: "Inspect" }).click();
-    await page.getByRole("link", { name: "Spec editor" }).click();
-    await expect(editor(page)).toBeVisible();
-    await expect(note).toHaveCount(0);
+    await away(page);
+    await shows(page, "name: Unstored unique\n");
+    await expect(note(page)).toBeVisible();
+
+    // Another document has nothing unstored and says nothing. This one still has its text.
+    const other = await ready(request, "parts-list");
+    await page.getByRole("link", { name: "Documents", exact: true }).click();
+    await page.getByRole("link", { name: "Write a spec for parts-list.pdf" }).click();
+    expect(page.url()).toContain(other);
+    await shows(page, "");
+    await expect(note(page)).toHaveCount(0);
+    await write(page, "name: Parts, unstored\n");
+    await expect(note(page)).toBeVisible();
+    await page.getByRole("link", { name: "Documents", exact: true }).click();
+    await page.getByRole("link", { name: "Write a spec for invoice.pdf" }).click();
+    await shows(page, "name: Unstored unique\n");
+    await page.getByRole("link", { name: "Documents", exact: true }).click();
+    await page.getByRole("link", { name: "Write a spec for parts-list.pdf" }).click();
+    await shows(page, "name: Parts, unstored\n");
+
+    // The browser asks before the page is loaded again, on any screen.
+    await page.getByRole("link", { name: "Documents", exact: true }).click();
+    const asked = leaving(page);
+    await page.reload();
+    expect(asked.times).toBe(1);
   });
 }
+
+test("storage that fails after it worked keeps the newer text on screen", async ({
+  page,
+  request,
+}) => {
+  const id = await ready(request, "invoice");
+  await page.goto(`/d/${id}/spec`);
+  await write(page, "name: Stored\n");
+  await expect.poll(() => stored(page, id)).toBe("name: Stored\n");
+  await expect(note(page)).toHaveCount(0);
+
+  await page.evaluate(() => {
+    const real = Storage.prototype.setItem;
+    (window as unknown as { mend: () => void }).mend = () => {
+      Storage.prototype.setItem = real;
+    };
+    Storage.prototype.setItem = () => {
+      throw new DOMException("full", "QuotaExceededError");
+    };
+  });
+  await write(page, "name: Later, unstored\n");
+  await expect(note(page)).toContainText("This text is not stored: the browser's storage is full.");
+  expect(await stored(page, id)).toBe("name: Stored\n");
+  await away(page);
+  await shows(page, "name: Later, unstored\n");
+  await expect(note(page)).toBeVisible();
+
+  // Storage works again: the next change is stored, the line goes, and the browser asks nothing.
+  await page.evaluate(() => (window as unknown as { mend: () => void }).mend());
+  await write(page, "name: Stored again\n");
+  await expect(note(page)).toHaveCount(0);
+  await expect.poll(() => stored(page, id)).toBe("name: Stored again\n");
+  const asked = leaving(page);
+  await page.reload();
+  expect(asked.times).toBe(0);
+  await shows(page, "name: Stored again\n");
+});
+
+test("unsaved text in two documents is there in both, going from one to the other", async ({
+  page,
+  request,
+}) => {
+  const invoice = await ready(request, "invoice");
+  const parts = await ready(request, "parts-list");
+  await page.goto(`/d/${invoice}/spec`);
+  await write(page, "name: For the invoice\n");
+  await page.getByRole("link", { name: "Documents", exact: true }).click();
+  await page.getByRole("link", { name: "Write a spec for parts-list.pdf" }).click();
+  await shows(page, "");
+  await write(page, "name: For the parts list\n");
+  await page.getByRole("link", { name: "Documents", exact: true }).click();
+  await page.getByRole("link", { name: "Write a spec for invoice.pdf" }).click();
+  await shows(page, "name: For the invoice\n");
+  await page.getByRole("link", { name: "Documents", exact: true }).click();
+  await page.getByRole("link", { name: "Write a spec for parts-list.pdf" }).click();
+  await shows(page, "name: For the parts list\n");
+  expect(await stored(page, invoice)).toBe("name: For the invoice\n");
+  expect(await stored(page, parts)).toBe("name: For the parts list\n");
+});
 
 // Opening a saved spec replaces the text in the editor. Text that is saved nowhere is never
 // replaced without a choice.
@@ -226,6 +456,51 @@ test("opening over unsaved text discards it only when that is chosen", async ({
   await page.getByRole("button", { name: "Saved specs" }).click();
   await expect(ask(page)).toHaveCount(0);
   await request.delete("/api/specs/Ask%20two");
+});
+
+test("a draft that one tab deletes or opens leaves the list that another tab has open", async ({
+  context,
+  request,
+}) => {
+  const id = await fresh(await context.newPage(), request, "Ask four");
+  const [a, b] = (await tabs(context, id, 2)) as [Page, Page];
+  // A sets two texts aside. B has the list open.
+  for (const name of ["First", "Second"]) {
+    await write(a, `name: ${name}\n`);
+    await a.getByRole("button", { name: "Saved specs" }).click();
+    await dialog(a).getByRole("button", { name: "Open Ask four" }).click();
+    await ask(a).getByRole("button", { name: "Open, and keep my text as a draft" }).click();
+  }
+  await b.getByRole("button", { name: "Saved specs" }).click();
+  await expect(kept(b)).toHaveCount(2);
+
+  // A deletes one. It leaves B's open list.
+  await a.getByRole("button", { name: "Saved specs" }).click();
+  await kept(a)
+    .nth(0)
+    .getByRole("button", { name: /^Delete the draft/ })
+    .click();
+  await kept(a)
+    .nth(0)
+    .getByRole("button", { name: /^Yes, delete the draft/ })
+    .click();
+  await expect(kept(a)).toHaveCount(1);
+  await expect(kept(b)).toHaveCount(1);
+  await expect(kept(b)).toContainText("1 line");
+
+  // A opens the other. Its editor holds the saved spec, so nothing is asked. The draft is in
+  // A's editor, and in no list.
+  await kept(a)
+    .getByRole("button", { name: /^Open the draft/ })
+    .click();
+  expect(await lines(a)).toBe("name: First\n");
+  await expect(kept(b)).toHaveCount(0);
+  // B's editor was not touched: A's text is offered in the bar, and taken only when chosen.
+  await b.keyboard.press("Escape");
+  expect(await lines(b)).toBe("");
+  await bar(b).getByRole("button", { name: "Load the other tab's text" }).click();
+  await shows(b, "name: First\n");
+  await request.delete("/api/specs/Ask%20four");
 });
 
 test("drafts set aside are never replaced, and are deleted only when that is chosen", async ({

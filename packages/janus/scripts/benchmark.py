@@ -121,7 +121,7 @@ def measure(pages: int = 100) -> list[Timing]:
         return _time(lambda: pick(page, 1, (b.x0, b.y0, b.x1, b.y1)))[0]
 
     # The first pick on a page also works out the page's printed rows, once for the layer.
-    picks = [Timing("Pick a word, 1,000 words, first on the page", picked(page.words[0]), 0.2)]
+    picks = [Timing("Pick a word, 1,000 words, first on the page", picked(page.words[0]), 0.1)]
     # After it, the first word of a row is the slowest: nothing was run for its row before.
     slowest = max(picked(word) for word in page.words[20::20])
     picks.append(Timing("Pick a word, 1,000 words, slowest later", slowest, 0.1))

@@ -171,9 +171,11 @@
 .pageview-label {
   position: absolute;
   z-index: 2;
+  /* PageView.tsx measures the label and sets where it is. */
+  top: 0;
+  left: 0;
   max-width: 60%;
   padding: 2px 7px;
-  transform: translateY(calc(-100% - 6px));
   border-radius: 3px;
   background: #1f1c17;
   color: #f6eedc;
@@ -183,10 +185,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   pointer-events: none;
-}
-
-.pageview-label[data-below="true"] {
-  transform: translateY(6px);
 }
 
 @media (prefers-reduced-motion: reduce) {

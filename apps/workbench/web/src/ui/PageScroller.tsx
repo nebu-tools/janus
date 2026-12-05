@@ -29,6 +29,8 @@ export interface PageScrollerHandle {
   show(page: number, y?: number): void;
   /** Go to the page after (1) or before (-1) the one in view, and announce the page reached. */
   step(delta: -1 | 1): void;
+  /** Give the keyboard to the boxes of a page, once the page is drawn. `show` it first. */
+  focus(page: number): void;
 }
 
 type Pass = Pick<PageViewProps, "onBoxActive" | "explain"> & {
@@ -43,6 +45,8 @@ interface Props extends Pass {
   pages: readonly ScrollerPage[];
   image: (page: number) => string;
   boxes: (page: number) => readonly PageBox[];
+  /** Where something is printed on a page. A box's label keeps off these. */
+  printed?: (page: number) => readonly Rect[] | undefined;
   /** The pages now drawn, so their data can be fetched. */
   onRange?: (first: number, last: number) => void;
 }
@@ -54,6 +58,7 @@ interface SlotProps extends Pass {
   width: number;
   image: (page: number) => string;
   boxes: (page: number) => readonly PageBox[];
+  printed: ((page: number) => readonly Rect[] | undefined) | undefined;
   onPage: (from: number, delta: -1 | 1) => void;
 }
 
@@ -62,8 +67,9 @@ interface SlotProps extends Pass {
 const Slot = memo(function Slot(props: SlotProps) {
   const { page, top, height, width, image, boxes, onPage, onBoxActive, onBoxChoose, explain } =
     props;
-  const { onRegionChoose } = props;
+  const { onRegionChoose, printed } = props;
   const list = useMemo(() => boxes(page.number), [boxes, page.number]);
+  const text = useMemo(() => printed?.(page.number), [printed, page.number]);
   const turn = useCallback((delta: -1 | 1) => onPage(page.number, delta), [onPage, page.number]);
   const choose = useCallback(
     (id: string, box: PageBox) => onBoxChoose?.(id, box, page.number),
@@ -82,6 +88,7 @@ const Slot = memo(function Slot(props: SlotProps) {
         boxes={list}
         name={`Page ${page.number}`}
         onPage={turn}
+        {...(text ? { printed: text } : {})}
         {...(onBoxActive ? { onBoxActive } : {})}
         {...(onBoxChoose ? { onBoxChoose: choose } : {})}
         {...(onRegionChoose ? { onRegionChoose: region } : {})}
@@ -103,7 +110,7 @@ const OVERSCAN = 700;
 
 export function PageScroller(props: Props) {
   const { ref, pages, image, boxes, onRange, onBoxActive, onBoxChoose, explain } = props;
-  const { onRegionChoose } = props;
+  const { onRegionChoose, printed } = props;
   const announce = useAnnounce();
   const scroller = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ width: 0, height: 0 });
@@ -176,11 +183,11 @@ export function PageScroller(props: Props) {
   );
 
   const current = seen.current;
-  useImperativeHandle(ref, () => ({ show, step: (delta) => void turn(current, delta) }), [
-    show,
-    turn,
-    current,
-  ]);
+  useImperativeHandle(
+    ref,
+    () => ({ show, step: (delta) => void turn(current, delta), focus: setWanted }),
+    [show, turn, current],
+  );
 
   const onPage = useCallback(
     (number: number, delta: -1 | 1) => {
@@ -217,6 +224,7 @@ export function PageScroller(props: Props) {
         width={pageWidth}
         image={image}
         boxes={boxes}
+        printed={printed}
         onPage={onPage}
         {...(onBoxActive ? { onBoxActive } : {})}
         {...(onBoxChoose ? { onBoxChoose } : {})}

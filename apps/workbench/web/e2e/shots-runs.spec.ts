@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { Page, Route } from "@playwright/test";
 
-import { noRuns, ran, ready, spec } from "./examples.ts";
+import { noRuns, ran, ready, runAt, runUrl, spec } from "./examples.ts";
+import type { RunAnswer } from "./examples.ts";
 import { write } from "./steps.ts";
 
 const OUT = process.env["JANUS_SHOTS"];
@@ -28,8 +29,12 @@ for (const theme of ["light", "dark"] as const) {
         mkdirSync(OUT!, { recursive: true });
         await page.screenshot({ path: join(OUT!, `${name}-${theme}-${width}.png`) });
       };
-      const loaded = (page: Page) =>
-        expect(page.locator('[data-page="1"] img')).toHaveAttribute("data-loaded", "true");
+      // The image is there and has faded in.
+      const loaded = async (page: Page) => {
+        const image = page.locator('[data-page="1"] img');
+        await expect(image).toHaveAttribute("data-loaded", "true");
+        await expect(image).toHaveCSS("opacity", "1");
+      };
 
       test("click to locate", async ({ page, request }) => {
         const invoice = await ready(request, "invoice");
@@ -197,6 +202,108 @@ for (const theme of ["light", "dark"] as const) {
         await request.delete(`/api/specs/${encodeURIComponent(name)}`);
       });
 
+      test("unsaved text, wide tables and the page beside a cell", async ({
+        page,
+        context,
+        request,
+      }) => {
+        const invoice = await ready(request, "invoice");
+        const order = await ready(request, "purchase-order");
+        const parts = await ready(request, "parts-list");
+
+        // Two tabs with different text: the bar that keeps both.
+        await page.goto(`/d/${invoice}/spec`);
+        await page.evaluate(() => localStorage.clear());
+        await page.reload();
+        const other = await context.newPage();
+        await other.goto(`/d/${invoice}/spec`);
+        await write(other, "name: From the other tab\n");
+        await expect(page.getByTestId("other-tab")).toBeVisible();
+        await write(page, A);
+        await expect(page.getByRole("region", { name: "Results" })).toContainText(
+          "8 fields extracted",
+        );
+        await loaded(page);
+        await shot(page, "40-editor-two-tabs-both-texts-kept");
+        await page.getByRole("button", { name: "Keep this text" }).click();
+        await other.close();
+
+        // Storage that refuses: the line above the editor. The browser then asks before the
+        // page is left, and this test lets it leave.
+        page.on("dialog", (dialog) => void dialog.accept());
+        await page.evaluate(() => {
+          Storage.prototype.setItem = () => {
+            throw new DOMException("full", "QuotaExceededError");
+          };
+        });
+        await write(page, `${A}# not stored\n`);
+        await expect(page.getByTestId("unstored")).toBeVisible();
+        await shot(page, "41-editor-text-not-stored");
+        await page.evaluate(() => localStorage.clear());
+
+        // The label of a word, among the words.
+        await page.goto(`/d/${invoice}`);
+        await page
+          .getByRole("region", { name: "What Janus read" })
+          .getByRole("checkbox", { name: "Words" })
+          .check();
+        await loaded(page);
+        await page.getByRole("option", { name: "Word: Yard,", exact: true }).hover();
+        await expect(page.locator(".pageview-label")).toBeVisible();
+        await shot(page, "42-inspect-label-of-a-word-between-lines");
+        await page.getByRole("option", { name: "Word: £391.20", exact: true }).hover();
+        await shot(page, "43-inspect-label-of-a-word-at-the-right");
+
+        // Wide tables: as they open, and scrolled sideways.
+        await noRuns(request);
+        const a = await ran(request, A, [invoice, order, parts], "Workshop invoice");
+        const b = await ran(request, B, [invoice, order], "Workshop invoice, second try");
+        const side = (wrap: string, left: number) =>
+          page.locator(wrap).evaluate(async (element, to) => {
+            element.querySelector(".sidescroll-box")!.scrollLeft = to;
+            // The shadows follow the scroll event, a frame later.
+            const frame = () => new Promise((done) => requestAnimationFrame(done));
+            await frame();
+            await frame();
+            await frame();
+          }, left);
+        await page.goto("/runs");
+        await expect(page.getByRole("table", { name: /^Runs/ }).getByRole("row")).toHaveCount(3);
+        await shot(page, "44-runs-list");
+        await side(".runs-wrap", 160);
+        await shot(page, "45-runs-list-scrolled-sideways");
+
+        await page.goto(`/runs/${a}`);
+        await expect(page.getByRole("region", { name: "The run" })).toContainText("Done");
+        await shot(page, "46-run-table");
+        await side(".grid-wrap", 220);
+        await shot(page, "47-run-table-scrolled-sideways");
+
+        // A cell opened with a click: beside the table, or under it with the keyboard on it.
+        await side(".grid-wrap", 0);
+        await page.getByRole("button", { name: /^invoice\.pdf, total: / }).click();
+        await expect(page.getByRole("option", { name: /^Field total/ })).toBeInViewport();
+        await loaded(page);
+        if (width > 900) await page.getByRole("option", { name: /^Field total/ }).hover();
+        await expect(page.locator(".pageview-label")).toBeVisible();
+        await shot(page, "48-run-cell-opened-with-its-label");
+        if (width <= 900) {
+          await page.getByRole("button", { name: "Back to the cell in the table" }).click();
+          await shot(page, "49-run-back-at-the-cell");
+        }
+
+        await page.goto(`/compare/${a}/${b}`);
+        await expect(page.getByTestId("compare-summary")).toBeVisible();
+        await side(".grid-wrap", 200);
+        await shot(page, "50-compare-table-scrolled-sideways");
+        await side(".grid-wrap", 0);
+        await page.getByRole("button", { name: /^invoice\.pdf, date: / }).click();
+        await expect(page.getByRole("option", { name: /^Run B, date/ })).toBeInViewport();
+        await loaded(page);
+        if (width > 900) await page.getByRole("option", { name: /^Run B, date/ }).hover();
+        await shot(page, "51-compare-cell-opened-with-its-label");
+      });
+
       test("runs and compare", async ({ page, request }) => {
         await noRuns(request);
         await page.goto("/runs");
@@ -211,17 +318,10 @@ for (const theme of ["light", "dark"] as const) {
         await ran(request, spec("parts-list"), [parts], "");
 
         // The list, with one run shown as going and one as stopped.
-        const rows = (await (await request.get("/api/runs")).json()) as {
-          id: string;
-          documents: object[];
-        }[];
+        const rows = (await (await request.get("/api/runs")).json()) as { id: string }[];
         const going = rows.map((row, i) =>
           i === 0
-            ? {
-                ...row,
-                status: "running",
-                documents: row.documents.map((d) => ({ ...d, status: "running" })),
-              }
+            ? { ...row, status: "running", ended: 0 }
             : i === 1
               ? { ...row, status: "stopped" }
               : row,
@@ -249,26 +349,10 @@ for (const theme of ["light", "dark"] as const) {
         await page.unroute("**/api/runs");
 
         // A run: as it goes, with a cell open, with a record's cell open, and stopped.
-        const real = (await (await request.get(`/api/runs/${a}`)).json()) as {
-          run: { documents: { id: string }[] };
-          results: Record<string, unknown[]>;
-        };
-        const at = (status: string, states: string[]) => ({
-          ...real,
-          run: {
-            ...real.run,
-            status,
-            documents: real.run.documents.map((d, i) => ({ ...d, status: states[i]! })),
-          },
-          results: Object.fromEntries(
-            real.run.documents.map((d, i) => [
-              d.id,
-              states[i] === "done" ? real.results[d.id]! : [],
-            ]),
-          ),
-        });
+        const real = (await (await request.get(`/api/runs/${a}`)).json()) as RunAnswer;
+        const at = (status: string, states: string[]) => runAt(real, status, states);
         let now = at("running", ["done", "running", "waiting"]);
-        await page.route(`**/api/runs/${a}`, (route: Route) => route.fulfill({ json: now }));
+        await page.route(runUrl(a), (route: Route) => route.fulfill({ json: now }));
         await page.goto(`/runs/${a}`);
         await expect(page.getByRole("region", { name: "The run" })).toContainText(
           "Running, 1 of 3",
@@ -277,7 +361,7 @@ for (const theme of ["light", "dark"] as const) {
         now = at("stopped", ["done", "done", "waiting"]);
         await expect(page.getByRole("region", { name: "The run" })).toContainText("Stopped after");
         await shot(page, "27-run-stopped");
-        await page.unroute(`**/api/runs/${a}`);
+        await page.unroute(runUrl(a));
 
         await page.goto(`/runs/${a}?doc=${invoice}&field=total`);
         await expect(page.getByRole("option", { name: /^Field total/ })).toBeVisible();

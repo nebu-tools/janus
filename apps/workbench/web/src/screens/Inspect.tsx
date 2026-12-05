@@ -35,7 +35,7 @@ export function Inspect({ document }: { document: DocumentRow }) {
     [],
   );
   const inspection = loaded.shown?.output ?? null;
-  const { layouts, onRange, unread, again: readAgain } = usePageLayouts(document.id);
+  const { layouts, printed, onRange, unread, again: readAgain } = usePageLayouts(document.id);
   const locate = useLocate(document.id);
   const [shown, setShown] = useState<ReadonlySet<LayerKey>>(new Set(["headings", "tables"]));
   const [query, setQuery] = useState("");
@@ -205,6 +205,7 @@ export function Inspect({ document }: { document: DocumentRow }) {
         pages={inspection.pages}
         image={image}
         boxes={boxes}
+        printed={printed}
         onRange={onRange}
         onBoxChoose={onBoxChoose}
         onRegionChoose={onRegionChoose}

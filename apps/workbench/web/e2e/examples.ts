@@ -67,3 +67,28 @@ export const noRuns = async (request: APIRequestContext) => {
   const rows = (await (await request.get("/api/runs")).json()) as RunRow[];
   for (const row of rows) await request.delete(`/api/runs/${row.id}`);
 };
+
+/** A run's own address, with whatever the page asks after `?`. */
+export const runUrl = (run: string) => new RegExp(`/api/runs/${run}(\\?.*)?$`);
+
+/** The answer to a request for a run, as far as a test changes it. */
+export interface RunAnswer {
+  run: { status: string; total: number; ended: number };
+  documents: { id: string; status: string }[];
+  results: Record<string, unknown[]>;
+}
+
+/** A run's answer as it would be at another moment: the run's state and each document's.
+ * Only a document that is done has results. */
+export const runAt = <T extends RunAnswer>(real: T, status: string, states: string[]): T => ({
+  ...real,
+  run: {
+    ...real.run,
+    status,
+    ended: states.filter((state) => state === "done" || state === "failed").length,
+  },
+  documents: real.documents.map((d, i) => ({ ...d, status: states[i]! })),
+  results: Object.fromEntries(
+    real.documents.flatMap((d, i) => (states[i] === "done" ? [[d.id, real.results[d.id]!]] : [])),
+  ),
+});

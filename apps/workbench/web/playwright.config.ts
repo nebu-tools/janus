@@ -18,12 +18,12 @@ export default defineConfig({
   },
   projects: [
     { name: "chromium", use: { browserName: "chromium" } },
-    // The keyboard and what a screen reader is told differ between engines, so those tests run
-    // in a second one.
+    // The keyboard, what a screen reader is told, and storage and its events differ between
+    // engines, so those tests run in a second one.
     {
       name: "firefox",
       use: { browserName: "firefox" },
-      testMatch: /(keyboard|axe|paste|locate|runs|compare)\.spec\.ts/,
+      testMatch: /(keyboard|axe|paste|locate|runs|compare|drafts)\.spec\.ts/,
     },
   ],
 });

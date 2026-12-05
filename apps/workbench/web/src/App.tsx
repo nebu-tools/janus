@@ -4,6 +4,7 @@ import logo from "../../../../assets/branding/janus-logo.webp";
 import { api } from "./api/client.ts";
 import type { DocumentRow } from "./api/client.ts";
 import { Announcer } from "./lib/announce.tsx";
+import { useLeaveGuard } from "./lib/drafts.ts";
 import { useLiveRun } from "./lib/liveRun.ts";
 import { keyName, ShortcutsProvider, useShortcutList, useShortcuts } from "./lib/shortcuts.tsx";
 import { Compare } from "./screens/Compare.tsx";
@@ -51,6 +52,8 @@ function Shell() {
   const [help, setHelp] = useState(false);
 
   useShortcuts([{ key: "?", does: "Show this list", run: () => setHelp(true) }]);
+  // The drafts live above the screens. While one of them is not stored, leaving the page asks.
+  useLeaveGuard();
 
   // A new screen has a new title, and the keyboard starts at its top. The first screen leaves
   // focus where the browser put it.

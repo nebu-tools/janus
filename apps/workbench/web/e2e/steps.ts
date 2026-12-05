@@ -1,6 +1,6 @@
 // Steps the browser tests share: typing a spec, moving with Tab, and making a request fail.
 import { expect } from "@playwright/test";
-import type { Locator, Page, Request } from "@playwright/test";
+import type { APIRequestContext, Locator, Page, Request } from "@playwright/test";
 
 /** Replace the text of the spec editor. The first character is typed over the selection and
  * the rest is pasted, so the text is never blank on the way: a blank text clears the results. */
@@ -93,3 +93,92 @@ export const breakRequests = async (
 
 export const opacity = (locator: Locator) =>
   locator.evaluate((element) => Number(getComputedStyle(element).opacity));
+
+interface Printed {
+  text: string;
+  box: { x0: number; y0: number; x1: number; y1: number };
+}
+
+/**
+ * Where the label of a box lies, as the page is drawn now: the words of the page it covers,
+ * and whether there was room for it, which is a place right above, below, right or left of
+ * `box` that is on the page and clear of every word. The rule is that a label covers no word
+ * when there is room.
+ */
+export const labelOf = async (
+  page: Page,
+  request: APIRequestContext,
+  document: string,
+  number: number,
+  box: Locator,
+): Promise<{ covers: string[]; room: boolean }> => {
+  const layout = (await (
+    await request.get(`/api/documents/${document}/pages/${number}`)
+  ).json()) as { words: Printed[] };
+  const inspection = (await (await request.get(`/api/documents/${document}/inspect`)).json()) as {
+    pages: { number: number; width: number; height: number }[];
+  };
+  const size = inspection.pages.find((p) => p.number === number)!;
+  const view = (await page
+    .locator(`.scroller-page[data-page="${number}"] .pageview`)
+    .boundingBox())!;
+  const label = (await page.locator(".pageview-label").boundingBox())!;
+  const of = (await box.boundingBox())!;
+  const words = layout.words.map((word) => ({
+    text: word.text,
+    x0: view.x + (word.box.x0 / size.width) * view.width,
+    x1: view.x + (word.box.x1 / size.width) * view.width,
+    y0: view.y + (word.box.y0 / size.height) * view.height,
+    y1: view.y + (word.box.y1 / size.height) * view.height,
+  }));
+  type Place = { x: number; y: number; width: number; height: number };
+  // `slack` shrinks or grows the place: half a pixel of rounding is no cover, and a place
+  // that is free only by a pixel is no room to count on.
+  const under = (at: Place, slack: number) =>
+    words.filter(
+      (word) =>
+        word.x0 < at.x + at.width + slack &&
+        word.x1 > at.x - slack &&
+        word.y0 < at.y + at.height + slack &&
+        word.y1 > at.y - slack,
+    );
+  const onPage = (at: Place) =>
+    at.x >= view.x &&
+    at.y >= view.y &&
+    at.x + at.width <= view.x + view.width &&
+    at.y + at.height <= view.y + view.height;
+  const { width, height } = label;
+  const x = Math.min(Math.max(of.x, view.x), view.x + view.width - width);
+  const y = of.y + of.height / 2 - height / 2;
+  const places: Place[] = [
+    { x, y: of.y - 6 - height, width, height },
+    { x, y: of.y + of.height + 6, width, height },
+    { x: of.x + of.width + 6, y, width, height },
+    { x: of.x - 6 - width, y, width, height },
+  ];
+  return {
+    covers: under(label, -0.5).map((word) => word.text),
+    room: places.some((at) => onPage(at) && under(at, 2).length === 0),
+  };
+};
+
+/** A table that scrolls sideways: whether it hides something at each side, and where the
+ * left edges of its box and of the first cell that stays are. */
+export const sideScroll = (wrap: Locator) =>
+  wrap.evaluate((element) => {
+    const box = element.querySelector(".sidescroll-box")!;
+    const stay = element.querySelector("tbody .stay")!;
+    return {
+      left: element.hasAttribute("data-more-left"),
+      right: element.hasAttribute("data-more-right"),
+      wider: box.scrollWidth > box.clientWidth,
+      edge: Math.round(stay.getBoundingClientRect().left - box.getBoundingClientRect().left),
+    };
+  });
+
+/** Scroll such a table sideways to `left`, or to its end. */
+export const scrollSide = (wrap: Locator, left: number | "end") =>
+  wrap.evaluate((element, to) => {
+    const box = element.querySelector(".sidescroll-box")!;
+    box.scrollLeft = to === "end" ? box.scrollWidth : to;
+  }, left);

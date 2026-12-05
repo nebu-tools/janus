@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 import { ready } from "./examples.ts";
-import { opacity } from "./steps.ts";
+import { labelOf, opacity } from "./steps.ts";
 
 test("the parts list shows its pages, tables and layers", async ({ page, request }) => {
   const id = await ready(request, "parts-list");
@@ -89,4 +89,34 @@ test("hits of an earlier phrase are dimmed and named while the next search runs"
   await expect(side.getByTestId("old-hits")).toHaveCount(0);
   await expect(page.locator('[data-box^="hit"][data-old]')).toHaveCount(0);
   expect(await opacity(hits)).toBe(1);
+});
+
+test("the label of a word covers no word where there is room for it", async ({ page, request }) => {
+  const id = await ready(request, "invoice");
+  await page.goto(`/d/${id}`);
+  const side = page.getByRole("region", { name: "What Janus read" });
+  await side.getByLabel("Words").check();
+  const words = page.locator('.scroller-page[data-page="1"] [role="option"][aria-label^="Word: "]');
+  await expect.poll(() => words.count()).toBeGreaterThan(50);
+  const count = await words.count();
+  let withRoom = 0;
+  // Every fourth word of the page: in the letterhead, in the table, in the sums.
+  for (let index = 0; index < count; index += 4) {
+    const word = words.nth(index);
+    await word.hover();
+    const name = (await word.getAttribute("aria-label"))!;
+    await expect(page.locator(".pageview-label")).toHaveText(name);
+    const label = await labelOf(page, request, id, 1, word);
+    if (label.room) {
+      withRoom += 1;
+      expect(label.covers, name).toEqual([]);
+    }
+  }
+  // Most words of this page have room around them.
+  expect(withRoom).toBeGreaterThan(count / 8);
+
+  // The total has the VAT printed right above it. Its label used to lie on that line.
+  const total = page.getByRole("option", { name: "Word: £391.20", exact: true });
+  await total.hover();
+  expect(await labelOf(page, request, id, 1, total)).toEqual({ covers: [], room: true });
 });

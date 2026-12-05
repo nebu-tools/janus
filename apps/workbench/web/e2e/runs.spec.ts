@@ -4,8 +4,9 @@ import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import type { Page, Route } from "@playwright/test";
 
-import { noRuns, ran, ready, spec } from "./examples.ts";
-import { announcer, tabTo, write } from "./steps.ts";
+import { noRuns, ran, ready, runAt, runUrl, spec } from "./examples.ts";
+import type { RunAnswer } from "./examples.ts";
+import { announcer, labelOf, scrollSide, sideScroll, tabTo, write } from "./steps.ts";
 
 const grid = (page: Page) => page.getByRole("table", { name: /Each document of the run/ });
 const cell = (page: Page, document: string, field: string) =>
@@ -156,24 +157,11 @@ test("a run shows each document's progress, is stopped, and goes on after a relo
     order,
     parts,
   ]);
-  const real = (await (await request.get(`/api/runs/${run}`)).json()) as {
-    run: { status: string; documents: { id: string; status: string }[] };
-    results: Record<string, unknown[]>;
-  };
-  const at = (status: string, states: string[]) => ({
-    ...real,
-    run: {
-      ...real.run,
-      status,
-      documents: real.run.documents.map((d, i) => ({ ...d, status: states[i]! })),
-    },
-    results: Object.fromEntries(
-      real.run.documents.map((d, i) => [d.id, states[i] === "done" ? real.results[d.id]! : []]),
-    ),
-  });
+  const real = (await (await request.get(`/api/runs/${run}`)).json()) as RunAnswer;
+  const at = (status: string, states: string[]) => runAt(real, status, states);
   let now = at("running", ["done", "running", "waiting"]);
   let stops = 0;
-  await page.route(`**/api/runs/${run}`, (route: Route) => route.fulfill({ json: now }));
+  await page.route(runUrl(run), (route: Route) => route.fulfill({ json: now }));
   await page.route(`**/api/runs/${run}/stop`, (route: Route) => {
     stops += 1;
     now = at("stopped", ["done", "done", "waiting"]);
@@ -221,10 +209,7 @@ test("a run shows each document's progress, is stopped, and goes on after a relo
 test("a document the run failed on says why in its row", async ({ page, request }) => {
   const invoice = await ready(request, "invoice");
   const run = await ran(request, "fields:\n  number: { label: Invoice No. }\n", [invoice]);
-  const real = (await (await request.get(`/api/runs/${run}`)).json()) as {
-    run: { documents: object[] };
-    results: Record<string, unknown[]>;
-  };
+  const real = (await (await request.get(`/api/runs/${run}`)).json()) as RunAnswer;
   const gone = "0".repeat(64);
   const failed = {
     id: gone,
@@ -233,12 +218,12 @@ test("a document the run failed on says why in its row", async ({ page, request 
     error: "the document was removed",
     counts: {},
   };
-  await page.route(`**/api/runs/${run}`, (route: Route) =>
+  await page.route(runUrl(run), (route: Route) =>
     route.fulfill({
       json: {
         ...real,
-        run: { ...real.run, documents: [...real.run.documents, failed] },
-        results: { ...real.results, [gone]: [] },
+        run: { ...real.run, total: 2, ended: 2 },
+        documents: [...real.documents, failed],
       },
     }),
   );
@@ -363,4 +348,123 @@ test("the runs, a run and its cells with the keyboard", async ({ page, request }
   await expect(help).toContainText("Previous field that is not extracted");
   await page.keyboard.press("Escape");
   await expect(listbox).toBeFocused();
+});
+
+test.describe("in a narrow window", () => {
+  test.use({ viewport: { width: 900, height: 800 } });
+
+  test("a cell brings its page into view and gives the keyboard to its box, and there is a way back", async ({
+    page,
+    request,
+  }) => {
+    const invoice = await ready(request, "invoice");
+    const order = await ready(request, "purchase-order");
+    const run = await ran(request, spec("invoice"), [invoice, order], "Narrow");
+    await page.goto(`/runs/${run}`);
+    const total = cell(page, "invoice\\.pdf", "total");
+    const back = page.getByRole("button", { name: "Back to the cell in the table" });
+    await expect(back).toHaveCount(0);
+
+    // The pages lie under the table. The cell brings them into view, and the keyboard is on
+    // the box of the value, as the keyboard model has it: the list has the focus and points
+    // at the box.
+    await total.click();
+    const box = page.getByRole("option", { name: "Field total: 391.20 GBP, extracted" });
+    const boxes = page.getByRole("listbox", { name: /^Page 1, / });
+    await expect(boxes).toBeFocused();
+    await expect(box).toBeInViewport();
+    await expect(box).toHaveAttribute("data-active", "true");
+    await expect(boxes).toHaveAttribute("aria-activedescendant", (await box.getAttribute("id"))!);
+    await expect(page.locator(".pages")).toBeInViewport({ ratio: 0.9 });
+    // The label of the box is shown for the keyboard, and it covers no word of the page.
+    await expect(page.locator(".pageview-label")).toHaveText("Field total: 391.20 GBP, extracted");
+    expect(await labelOf(page, request, invoice, 1, box)).toEqual({ covers: [], room: true });
+
+    // The way back returns to the cell.
+    await back.click();
+    await expect(total).toBeFocused();
+    await expect(total).toBeInViewport();
+    await expect(total).toHaveAttribute("aria-pressed", "true");
+
+    // With the keyboard alone: Enter on a cell, and Shift and Tab from the page to the way back.
+    const number = cell(page, "invoice\\.pdf", "number");
+    await number.focus();
+    await page.keyboard.press("Enter");
+    await expect(boxes).toBeFocused();
+    await expect(page.getByRole("option", { name: /^Field number: / })).toHaveAttribute(
+      "data-active",
+      "true",
+    );
+    await tabTo(page, back, true);
+    await page.keyboard.press("Enter");
+    await expect(number).toBeFocused();
+    await expect(number).toBeInViewport();
+
+    // A field that is missing has no place on a page: the keyboard stays on its cell.
+    const missing = cell(page, "purchase-order\\.pdf", "customer");
+    await missing.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("region", { name: "The open field" })).toContainText("missing");
+    await expect(missing).toBeFocused();
+    await expect(missing).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("a wide table keeps its first column and shows that there is more", async ({
+    page,
+    request,
+  }) => {
+    const invoice = await ready(request, "invoice");
+    const order = await ready(request, "purchase-order");
+    const run = await ran(request, spec("invoice"), [invoice, order], "A run with a long name");
+    await page.goto(`/runs/${run}`);
+    const wrap = page.locator(".grid-wrap");
+    await expect(grid(page).getByRole("row")).toHaveCount(3);
+    // More lies to the right, and nothing under the first column yet.
+    await expect
+      .poll(() => sideScroll(wrap))
+      .toEqual({ left: false, right: true, wider: true, edge: 0 });
+    await scrollSide(wrap, 200);
+    await expect
+      .poll(() => sideScroll(wrap))
+      .toEqual({ left: true, right: true, wider: true, edge: 0 });
+    await expect(grid(page).getByRole("rowheader", { name: "invoice.pdf" })).toBeInViewport();
+    await scrollSide(wrap, "end");
+    await expect
+      .poll(() => sideScroll(wrap))
+      .toEqual({ left: true, right: false, wider: true, edge: 0 });
+    // A cell the keyboard comes to is not left under the first column.
+    const first = cell(page, "invoice\\.pdf", "number");
+    await first.focus();
+    const name = (await grid(page).getByRole("rowheader", { name: "invoice.pdf" }).boundingBox())!;
+    expect((await first.boundingBox())!.x).toBeGreaterThanOrEqual(name.x + name.width - 1);
+
+    // The list of runs: the start of a run stays beside its checkbox.
+    await page.setViewportSize({ width: 600, height: 800 });
+    await page.goto("/runs");
+    const list = page.locator(".runs-wrap");
+    const started = page.getByRole("table", { name: /^Runs/ }).getByRole("rowheader").first();
+    await expect(started).toBeVisible();
+    await expect.poll(async () => (await sideScroll(list)).right).toBe(true);
+    const before = (await started.boundingBox())!.x;
+    await scrollSide(list, 250);
+    await expect.poll(async () => (await sideScroll(list)).left).toBe(true);
+    expect((await started.boundingBox())!.x).toBeCloseTo(before, 0);
+    await scrollSide(list, "end");
+    await expect.poll(async () => (await sideScroll(list)).right).toBe(false);
+  });
+});
+
+test("in a wide window a cell keeps the keyboard, and the pages are beside it", async ({
+  page,
+  request,
+}) => {
+  const invoice = await ready(request, "invoice");
+  const run = await ran(request, spec("invoice"), [invoice], "Wide");
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(`/runs/${run}`);
+  const total = cell(page, "invoice\\.pdf", "total");
+  await total.click();
+  await expect(page.getByRole("option", { name: /^Field total: / })).toBeInViewport();
+  await expect(total).toBeFocused();
+  await expect(page.getByRole("button", { name: "Back to the cell in the table" })).toBeHidden();
 });

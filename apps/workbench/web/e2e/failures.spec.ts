@@ -4,7 +4,7 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 
-import { noRuns, pdf, ran, ready } from "./examples.ts";
+import { noRuns, pdf, ran, ready, runUrl } from "./examples.ts";
 import { breakRequests, FAILURES, opacity, said, write } from "./steps.ts";
 
 const NOT_A_PDF = {
@@ -629,7 +629,7 @@ for (const failure of FAILURES) {
       const run = await ran(request, ONE_FIELD("to open"), [id], "Matrix open");
       // Shown as going, so that the screen asks for it again and again.
       const real = (await (await request.get(`/api/runs/${run}`)).json()) as { run: object };
-      await page.route(`**/api/runs/${run}`, (route) =>
+      await page.route(runUrl(run), (route) =>
         route.fulfill({ json: { ...real, run: { ...real.run, status: "running" } } }),
       );
       const which = (r: { method(): string }, path: string) =>
@@ -667,7 +667,7 @@ for (const failure of FAILURES) {
       const id = await ready(request, "invoice");
       const run = await ran(request, ONE_FIELD("to act on"), [id], "Matrix act");
       const real = (await (await request.get(`/api/runs/${run}`)).json()) as { run: object };
-      await page.route(`**/api/runs/${run}`, (route) =>
+      await page.route(runUrl(run), (route) =>
         route.request().method() === "GET"
           ? route.fulfill({ json: { ...real, run: { ...real.run, status: "running" } } })
           : route.fallback(),

@@ -3,17 +3,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, message } from "../api/client.ts";
-import type { FieldOut, RunDocument, RunOut } from "../api/client.ts";
+import type { FieldOut, RunDocument } from "../api/client.ts";
 import { useAnnounce } from "../lib/announce.tsx";
 import { fieldLabel, groupFields } from "../lib/fields.ts";
 import { formatSeconds } from "../lib/format.ts";
 import { useLiveRun } from "../lib/liveRun.ts";
 import {
   countsSaid,
-  dealtWith,
   documentState,
   fieldOf,
   going,
+  merged,
   runState,
   short,
   specNamed,
@@ -21,12 +21,14 @@ import {
   STATUSES,
   withCells,
 } from "../lib/runs.ts";
+import type { RunView } from "../lib/runs.ts";
 import { useShortcuts } from "../lib/shortcuts.tsx";
 import { Failure, Old } from "../ui/Failure.tsx";
 import { Link, useNav } from "../ui/nav.tsx";
-import type { PageScrollerHandle } from "../ui/PageScroller.tsx";
+import { SideScroll } from "../ui/SideScroll.tsx";
 import type { PageBox } from "../ui/PageView.tsx";
-import { DocumentPages } from "./DocumentPages.tsx";
+import { DocumentPages, pagesBelow } from "./DocumentPages.tsx";
+import type { DocumentPagesHandle } from "./DocumentPages.tsx";
 import { FieldItem, MARK, shownValue, TONE, TONE_COLOR } from "./Fields.tsx";
 
 interface Props {
@@ -51,9 +53,19 @@ function save(blob: Blob, name: string) {
 export function Run({ run: id, document, field }: Props) {
   const announce = useAnnounce();
   const { go, replace } = useNav();
-  const loaded = useLiveRun<string, RunOut>(
+  // What this screen has of the run. Each request names its `rev`, so the server sends only
+  // the documents that changed since, and a run that has ended is asked for once.
+  const have = useRef<RunView | null>(null);
+  const loaded = useLiveRun<string, RunView>(
     id,
-    () => ({ delay: 0, run: (run, signal) => api.run(run, signal) }),
+    () => ({
+      delay: 0,
+      run: async (run, signal) => {
+        const held = have.current?.run.id === run ? have.current : null;
+        have.current = merged(held, await api.run(run, held?.run.rev ?? 0, signal));
+        return have.current;
+      },
+    }),
     [],
   );
   const out = loaded.shown?.input === id ? loaded.shown.output : null;
@@ -62,7 +74,7 @@ export function Run({ run: id, document, field }: Props) {
   // Why the last stop, removal or export failed.
   const [failed, setFailed] = useState<string | null>(null);
   const [exported, setExported] = useState("");
-  const pages = useRef<Pick<PageScrollerHandle, "step">>(null);
+  const pages = useRef<DocumentPagesHandle>(null);
   const table = useRef<HTMLTableElement>(null);
 
   // The run is asked for again while it is going, and not after a failure.
@@ -87,7 +99,7 @@ export function Run({ run: id, document, field }: Props) {
 
   const results = out?.results;
   const open = document && field ? { document, field } : null;
-  const openDocument = row?.documents.find((d) => d.id === open?.document) ?? null;
+  const openDocument = out?.documents.find((d) => d.id === open?.document) ?? null;
   const read = (open && results?.[open.document]) || NONE;
   // The field of the spec the open cell belongs to, with the cells of its records.
   const openPath = open?.field;
@@ -100,6 +112,9 @@ export function Run({ run: id, document, field }: Props) {
   const select = useCallback(
     (doc: RunDocument, path: string, value: FieldOut | undefined) => {
       replace({ screen: "run", run: id, document: doc.id, field: path });
+      // In a narrow window the pages lie under the table: the view and the keyboard go there.
+      const box = value?.boxes?.[0] ?? value?.candidates?.[0]?.boxes[0];
+      if (box && pagesBelow()) pages.current?.reveal(box);
       if (value) {
         const page = value.page ? `, page ${value.page}` : "";
         announce(`${doc.name}, ${fieldLabel(value, shownValue(value))}${page}`);
@@ -167,10 +182,21 @@ export function Run({ run: id, document, field }: Props) {
     }
   };
 
+  const focusCell = (document: string, path: string) => {
+    const cell = table.current?.querySelector<HTMLElement>(
+      `[data-cell="${CSS.escape(`${document}:${path}`)}"]`,
+    );
+    cell?.focus({ preventScroll: true });
+    cell?.scrollIntoView({ block: "center", inline: "nearest" });
+  };
+  const toCell = () => {
+    if (open) focusCell(open.document, fieldOf(open.field));
+  };
+
   // The cells that are not extracted, in the order of the table, for the two shortcuts.
   const step = (delta: 1 | -1) => {
-    if (!row || !results) return;
-    const cells = row.documents.flatMap((doc) =>
+    if (!out || !results) return;
+    const cells = out.documents.flatMap((doc) =>
       (out?.fields ?? []).flatMap((path) => {
         const value = results[doc.id]?.find((f) => f.path === path);
         return value && value.status !== "extracted" ? [{ doc, path, value }] : [];
@@ -186,10 +212,10 @@ export function Run({ run: id, document, field }: Props) {
     const next =
       cells[(at < 0 ? (delta > 0 ? 0 : -1) : at + delta + cells.length) % cells.length] ??
       cells.at(-1)!;
+    // The cell gets the keyboard first. Where the pages lie under the table, `select` then
+    // hands it on to the page.
+    focusCell(next.doc.id, next.path);
     select(next.doc, next.path, next.value);
-    table.current
-      ?.querySelector<HTMLElement>(`[data-cell="${CSS.escape(`${next.doc.id}:${next.path}`)}"]`)
-      ?.focus();
   };
 
   useShortcuts([
@@ -247,8 +273,8 @@ export function Run({ run: id, document, field }: Props) {
           {busy ? (
             <progress
               className="run-progress"
-              max={row.documents.length}
-              value={dealtWith(row)}
+              max={row.total}
+              value={row.ended}
               aria-label="Documents read"
             />
           ) : null}
@@ -308,14 +334,21 @@ export function Run({ run: id, document, field }: Props) {
           {stale ? <Old testId="old-run">This table is from before the failure.</Old> : null}
         </div>
 
-        <div className="grid-wrap" tabIndex={0} role="group" aria-label="Documents by fields">
+        <SideScroll
+          className="grid-wrap"
+          tabIndex={0}
+          role="group"
+          aria-label="Documents by fields"
+        >
           <table className="grid" ref={table} data-stale={stale}>
             <caption className="visually-hidden">
               Each document of the run with the value of each field
             </caption>
             <thead>
               <tr>
-                <th scope="col">Document</th>
+                <th scope="col" className="stay">
+                  Document
+                </th>
                 <th scope="col">Read</th>
                 {out.fields.map((path) => (
                   <th key={path} scope="col">
@@ -325,11 +358,11 @@ export function Run({ run: id, document, field }: Props) {
               </tr>
             </thead>
             <tbody>
-              {row.documents.map((doc) => {
+              {out.documents.map((doc) => {
                 const values = results?.[doc.id] ?? NONE;
                 return (
                   <tr key={doc.id} data-status={doc.status ?? "waiting"}>
-                    <th scope="row">
+                    <th scope="row" className="stay">
                       <span className="docname">{doc.name}</span>
                     </th>
                     <td
@@ -377,7 +410,7 @@ export function Run({ run: id, document, field }: Props) {
               })}
             </tbody>
           </table>
-        </div>
+        </SideScroll>
 
         {group && openDocument ? (
           <section className="run-detail" aria-label="The open field">
@@ -413,6 +446,7 @@ export function Run({ run: id, document, field }: Props) {
         boxes={boxes}
         target={target}
         hint="Choose a cell of the table to see the page and the box its value was read from."
+        onBack={toCell}
       />
     </div>
   );

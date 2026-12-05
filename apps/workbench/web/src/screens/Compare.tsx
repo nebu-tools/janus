@@ -16,9 +16,10 @@ import { specNamed, startedAt } from "../lib/runs.ts";
 import { useShortcuts } from "../lib/shortcuts.tsx";
 import { Failure, Old } from "../ui/Failure.tsx";
 import { Link, useNav } from "../ui/nav.tsx";
-import type { PageScrollerHandle } from "../ui/PageScroller.tsx";
 import type { PageBox } from "../ui/PageView.tsx";
-import { DocumentPages } from "./DocumentPages.tsx";
+import { SideScroll } from "../ui/SideScroll.tsx";
+import { DocumentPages, pagesBelow } from "./DocumentPages.tsx";
+import type { DocumentPagesHandle } from "./DocumentPages.tsx";
 import { shownValue, TONE } from "./Fields.tsx";
 
 interface Props {
@@ -72,7 +73,7 @@ export function Compare({ a, b, changed, document, field }: Props) {
     [a, b],
   );
   const out = loaded.shown?.input === pair ? loaded.shown.output : null;
-  const pages = useRef<Pick<PageScrollerHandle, "step">>(null);
+  const pages = useRef<DocumentPagesHandle>(null);
   const table = useRef<HTMLTableElement>(null);
 
   // What the comparison found is said once, when it is there.
@@ -99,6 +100,9 @@ export function Compare({ a, b, changed, document, field }: Props) {
   const select = useCallback(
     (doc: ComparedDocument, cell: ComparedCell) => {
       here({ document: doc.id, field: cell.path });
+      // In a narrow window the pages lie under the table: the view and the keyboard go there.
+      const box = cell.a.boxes?.[0] ?? cell.b.boxes?.[0];
+      if (box && pagesBelow()) pages.current?.reveal(box);
       announce(
         cell.change === "same"
           ? `${doc.name}, ${cell.path}: ${reading(cell.a)}, the same in both runs`
@@ -142,6 +146,14 @@ export function Compare({ a, b, changed, document, field }: Props) {
   );
   const target = openCell?.a.boxes?.[0] ?? openCell?.b.boxes?.[0] ?? null;
 
+  const focusCell = (document: string, path: string) => {
+    const cell = table.current?.querySelector<HTMLElement>(
+      `[data-cell="${CSS.escape(`${document}:${path}`)}"]`,
+    );
+    cell?.focus({ preventScroll: true });
+    cell?.scrollIntoView({ block: "center", inline: "nearest" });
+  };
+
   const step = (delta: 1 | -1) => {
     const cells = (out?.documents ?? []).flatMap((doc) =>
       doc.cells.filter((cell) => cell.change !== "same").map((cell) => ({ doc, cell })),
@@ -154,12 +166,10 @@ export function Compare({ a, b, changed, document, field }: Props) {
     const next =
       cells[(at < 0 ? (delta > 0 ? 0 : -1) : at + delta + cells.length) % cells.length] ??
       cells.at(-1)!;
+    // The cell gets the keyboard first. Where the pages lie under the table, `select` then
+    // hands it on to the page.
+    focusCell(next.doc.id, next.cell.path);
     select(next.doc, next.cell);
-    table.current
-      ?.querySelector<HTMLElement>(
-        `[data-cell="${CSS.escape(`${next.doc.id}:${next.cell.path}`)}"]`,
-      )
-      ?.focus();
   };
 
   useShortcuts([
@@ -266,7 +276,7 @@ export function Compare({ a, b, changed, document, field }: Props) {
             No cell differs. Switch off Changed only to see every cell.
           </p>
         ) : (
-          <div
+          <SideScroll
             className="grid-wrap"
             tabIndex={0}
             role="group"
@@ -278,7 +288,9 @@ export function Compare({ a, b, changed, document, field }: Props) {
               </caption>
               <thead>
                 <tr>
-                  <th scope="col">Document</th>
+                  <th scope="col" className="stay">
+                    Document
+                  </th>
                   {fields.map((path) => (
                     <th key={path} scope="col">
                       {path}
@@ -289,7 +301,7 @@ export function Compare({ a, b, changed, document, field }: Props) {
               <tbody>
                 {documents.map((doc) => (
                   <tr key={doc.id}>
-                    <th scope="row">
+                    <th scope="row" className="stay">
                       <span className="docname">{doc.name}</span>
                     </th>
                     {fields.map((path) => {
@@ -340,7 +352,7 @@ export function Compare({ a, b, changed, document, field }: Props) {
                 ))}
               </tbody>
             </table>
-          </div>
+          </SideScroll>
         )}
         {changed && hidden > 0 && documents.length > 0 ? (
           <p className="quiet compare-none">
@@ -396,6 +408,9 @@ export function Compare({ a, b, changed, document, field }: Props) {
         boxes={boxes}
         target={target}
         hint="Choose a cell of the table to see both readings on the page: run A with a single border, run B with a double one."
+        onBack={() => {
+          if (document && field) focusCell(document, field);
+        }}
       />
     </div>
   );

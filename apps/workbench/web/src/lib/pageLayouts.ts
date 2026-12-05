@@ -1,12 +1,15 @@
 // The words, lines and cells of the pages in view, fetched page by page as the pages come into
 // view. Inspect draws them, and the spec editor offers them for picking.
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 
 import { api, message } from "../api/client.ts";
-import type { PageLayout } from "../api/client.ts";
+import type { Box, PageLayout } from "../api/client.ts";
 
 export interface PageLayouts {
   layouts: ReadonlyMap<number, PageLayout>;
+  /** The boxes of the words of a page, once its layout is there. A label on the page keeps
+   * off them. Hand it to the scroller. */
+  printed: (page: number) => readonly Box[] | undefined;
   /** The pages now drawn: their layouts are fetched. Hand it to the scroller. */
   onRange: (first: number, last: number) => void;
   /** The pages whose layout did not load, and why the last of them did not. */
@@ -53,7 +56,13 @@ export function usePageLayouts(document: string): PageLayouts {
     });
   }, [layout]);
 
-  return { layouts, onRange, unread, again };
+  const words = useMemo(
+    () => new Map([...layouts].map(([page, layout]) => [page, layout.words.map((w) => w.box)])),
+    [layouts],
+  );
+  const printed = useCallback((page: number) => words.get(page), [words]);
+
+  return { layouts, printed, onRange, unread, again };
 }
 
 export const pagesNamed = (pages: readonly number[]) =>

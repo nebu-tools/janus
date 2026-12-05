@@ -9,7 +9,7 @@
 // was chosen, or a region was. The pointer draws a region by dragging. The keyboard makes one
 // by holding Shift while it moves: the region then reaches from the box it started on to the
 // active box, and Enter chooses it.
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent, PointerEvent } from "react";
 
 import "./PageView.css";
@@ -58,6 +58,9 @@ export interface PageViewProps {
   /** A region was chosen: dragged with the pointer, or widened with Shift and the arrow keys
    * and chosen with Enter. Left out, the page offers neither. */
   onRegionChoose?: (region: Rect) => void;
+  /** Where something is printed on the page, such as its words. The label of a box is put
+   * where it covers none of these, when there is room. */
+  printed?: readonly Rect[];
   /** Page Up (-1) or Page Down (1) was pressed on this page. */
   onPage?: (delta: -1 | 1) => void;
   /** Says why the image at `src` did not load, in words. Left out, the page says only that it
@@ -125,6 +128,49 @@ export function nearest(boxes: readonly Rect[], from: number, direction: -1 | 1)
   return best;
 }
 
+/** Where the label of `box` goes: the top left corner of a label of the size `label` on a page
+ * of the size `page`, all in the page's units, `gap` away from the box. The first place that
+ * lies on the page and covers nothing in `printed` is taken: above the box, below it, to its
+ * right, to its left, and then further above and below, step by step, up to four heights of
+ * the label away, which is past a line or two of text. When none is free the label goes above
+ * the box, or below it at the top of the page. */
+export function labelPlace(
+  box: Rect,
+  label: { width: number; height: number },
+  page: { width: number; height: number },
+  printed: readonly Rect[],
+  gap: number,
+): { x: number; y: number } {
+  const within = (value: number, most: number) => Math.min(Math.max(value, 0), Math.max(most, 0));
+  const x = within(box.x0, page.width - label.width);
+  const y = within((box.y0 + box.y1) / 2 - label.height / 2, page.height - label.height);
+  const above = { x, y: box.y0 - gap - label.height };
+  const below = { x, y: box.y1 + gap };
+  const places = [above, below, { x: box.x1 + gap, y }, { x: box.x0 - gap - label.width, y }];
+  for (let away = label.height / 2; away <= 4 * label.height; away += label.height / 2) {
+    places.push({ x, y: above.y - away }, { x, y: below.y + away });
+  }
+  const onPage = (at: { x: number; y: number }) =>
+    at.x >= 0 &&
+    at.y >= 0 &&
+    at.x + label.width <= page.width &&
+    at.y + label.height <= page.height;
+  const free = (at: { x: number; y: number }) =>
+    !printed.some(
+      (rect) =>
+        rect.x0 < at.x + label.width &&
+        rect.x1 > at.x &&
+        rect.y0 < at.y + label.height &&
+        rect.y1 > at.y,
+    );
+  return places.find((at) => onPage(at) && free(at)) ?? (onPage(above) ? above : below);
+}
+
+/** How far a label stands from its box, in CSS pixels. */
+const LABEL_GAP = 6;
+/** How high the letter at a corner of a box is, in CSS pixels, as PageView.css sets it. */
+const TAG_HEIGHT = 15;
+
 const place = (box: Rect) => `${box.x0}:${box.y0}:${box.x1}:${box.y1}`;
 
 type Failed = { why: string } | null;
@@ -191,11 +237,12 @@ function PageImage({ src, name, explain, deadline }: ImageProps) {
 
 export function PageView(props: PageViewProps) {
   const { src, width, height, boxes, name, onBoxActive, onBoxChoose, onPage, explain } = props;
-  const { onRegionChoose } = props;
+  const { onRegionChoose, printed } = props;
   const deadline = props.deadline ?? 30_000;
   const base = useId();
   const list = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLDivElement>(null);
+  const label = useRef<HTMLDivElement>(null);
   // The boxes in reading order, each with its place in the caller's order: a later box is
   // drawn over an earlier one.
   const ordered = useMemo(() => {
@@ -350,7 +397,24 @@ export function PageView(props: PageViewProps) {
     : {};
 
   const shown = dragged ? null : (over ?? active);
-  const below = shown !== null && shown.y0 / height < 0.06;
+  // The label is measured as it is drawn and then put in its place, before the browser paints.
+  useLayoutEffect(() => {
+    const element = label.current;
+    const page = frame.current?.getBoundingClientRect();
+    if (!element || !shown || !page || page.width === 0) return;
+    const unit = width / page.width;
+    const size = { width: element.offsetWidth * unit, height: element.offsetHeight * unit };
+    // The letter at a corner of the box belongs to the box: the label keeps off it too.
+    const tag = shown.tag ? TAG_HEIGHT * unit : 0;
+    const taken = {
+      ...shown,
+      y0: shown.y0 - (shown.tag && shown.tag.at !== "right" ? tag : 0),
+      y1: shown.y1 + (shown.tag?.at === "right" ? tag : 0),
+    };
+    const at = labelPlace(taken, size, { width, height }, printed ?? [], LABEL_GAP * unit);
+    element.style.left = `${(at.x / width) * 100}%`;
+    element.style.top = `${(at.y / height) * 100}%`;
+  }, [shown, printed, width, height]);
   return (
     <div
       ref={frame}
@@ -459,15 +523,7 @@ export function PageView(props: PageViewProps) {
         />
       ) : null}
       {shown && shown.label !== "" ? (
-        <div
-          className="pageview-label"
-          aria-hidden="true"
-          data-below={below}
-          style={{
-            left: `${(Math.min(shown.x0, width * 0.7) / width) * 100}%`,
-            top: `${((below ? shown.y1 : shown.y0) / height) * 100}%`,
-          }}
-        >
+        <div ref={label} className="pageview-label" aria-hidden="true">
           {shown.label}
         </div>
       ) : null}
