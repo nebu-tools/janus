@@ -133,7 +133,9 @@ Documents, page images, saved specs and runs are files under `JANUS_DATA_DIR`, b
 `JANUS_READ_DEADLINE` (600 seconds) limit what one upload may cost.
 
 Unsaved text in the spec editor is kept in the browser for each document. Opening a saved
-spec over it asks first, and can keep the text as a draft.
+spec over it asks first, and can keep the text as a draft. Two tabs with different text for
+one document keep both until you choose. Text the browser cannot store stays while the page
+is open, and the editor says so.
 
 The workbench does not have these yet:
 

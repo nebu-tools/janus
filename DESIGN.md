@@ -742,6 +742,13 @@ A spec that does not load is an answer, with the message and the line, and is no
 The server adds a line break to a spec's text before it loads it, so that the text can never be
 taken for the name of a file. No error is ever reported on that added line.
 
+A request body other than an uploaded PDF may be at most 1 MiB. A larger one is answered with
+413 and `{"detail": "the request body is larger than the limit of 1048576 bytes"}`, the shape
+of every other error, and no endpoint sees a byte of it. The body is counted as it arrives, so
+nothing larger is held or parsed. A request that does not fit an endpoint is answered with 422
+and a list of problems, each with where it is (`loc`), what it is (`msg`) and its kind
+(`type`). What the request sent is never sent back.
+
 `POST /api/documents/{document}/pick` takes a page and a box and answers with `janus_pdf.pick`:
 the text there and the locators that were run and found to read it.
 
@@ -769,13 +776,23 @@ leaves the runs that read it: a run holds the values, pages and boxes itself. It
 then no longer open the page, and the page view says that the document is gone.
 
 One thread works through the runs. It takes the queued run started first and reads its
-documents in order, one `janus_pdf.extract` each, in the server's own process: a spec on 100
-pages takes under half a second. Each document's fields are written as it ends, so the client
-shows progress by asking for the run again while it is going. A stop takes effect between two
-documents: the document in hand is finished, the rest stay `waiting`, and the run is
-`stopped`. The stop is answered once the thread has left the run. A run that a stop of the
-server cut off is `queued` again at the next start and goes on with the documents it had not
-done. A document that was removed before its turn fails alone, and the run goes on.
+documents in order, one `janus_pdf.extract` each, in a worker process of its own with a
+deadline, `JANUS_RUN_DEADLINE` (120 seconds by default). A document that passes it fails alone.
+Each document's fields are written as it ends. A stop kills the worker: the document in hand
+is given up and is `waiting` again with the rest, and the run is `stopped`, within a second
+whatever the document. The stop is answered once the thread has left the run. A run that a
+stop of the server cut off is `queued` again at the next start and goes on with the documents
+it had not done. A document that was removed before its turn fails alone, and the run goes on.
+
+A run counts its changes: `rev` is one more for each change to one of its documents, and each
+document carries the `rev` of its last change. `GET /api/runs/{run}?since=<rev>` answers with
+the run's row, which has the counts (`total`, `ended`, the fields by status), and with only
+the documents that changed after `since` and what was read from those that are done. Without
+`since` it answers with every document and the spec's text. The client names the `rev` of its
+last answer each time it asks, and merges the answer by the documents' hashes, so each
+document's fields cross the wire once: over a run of 200 documents, all the answers together
+are less than one and a half times the size of one whole answer. The list of runs carries the counts and no
+documents.
 
 The preview in the spec editor is no run and keeps nothing.
 
@@ -884,8 +901,8 @@ runs are chosen with their checkboxes and compared; the earlier one is run A.
 A run opens as a table with a row for each document and a column for each field of the spec.
 A cell shows the value and carries a mark when the field is not extracted. The column beside
 the name says what became of the document: read and in what time, reading, waiting, failed and why, or
-not read because the run was stopped. The screen asks for the run again while it is going, so
-progress goes on after a reload. A cell opens the document beside the table at the page and
+not read because the run was stopped. The screen asks for what changed while the run is going,
+so progress goes on after a reload. A run that has ended is asked for once. A cell opens the document beside the table at the page and
 the box, and shows the field under the table as the spec editor does; a cell of a record opens
 from there. The spec's text as it was run can be unfolded. The run exports as CSV and as JSON,
 through a request whose failure is shown like any other.
@@ -900,6 +917,18 @@ above its left corner, run B with a double border and the letter B under its rig
 told apart where they lie on each other and without colour. Under the table the two readings
 stand side by side, and the fields only one run has and the documents left out are listed with
 the reason.
+
+A table that is wider than its place scrolls sideways: the list of runs, a run and a
+comparison. Its first column stays, the start of a run or the name of a document, and the rest
+moves under it. A shadow at the right edge says that more lies beyond it, and a shadow beside
+the first column says that something lies under it.
+
+In a window up to 900 pixels wide the pages lie under the table. Opening a cell there brings
+the pages into view and gives the keyboard to the boxes of the page the value is on, as Tab
+would, so the arrow keys, Page Up and Page Down work at once. A cell whose value has no place
+on a page stays where it is, with its field under the table. "Back to the cell in the table",
+above the pages, brings the cell back into view and gives it the keyboard. In a wider window
+the table and the pages are side by side, and the keyboard stays on the cell.
 
 The address holds what a person may want to hand on: `/runs/<run>?doc=…&field=…` for the open
 cell of a run, and `/compare/<a>/<b>?changed=1&doc=…&field=…` for the two runs, the filter and
@@ -928,30 +957,56 @@ deadline, 30 seconds and 300 for an upload, and passing it is a failure like any
 image that does not load is replaced by a box that names the page, says why, and has a button
 that loads it again. The boxes Janus read on that page stay.
 
-A spec is saved on the server under a name. What is typed is kept in the browser's storage for
-each document, under the document's hash, so it survives a reload. It is dropped once it is
-saved or equals the spec it was opened from. Removing a document leaves the saved specs as they
-are, and its stored text comes back when the same file is sent again.
+A spec is saved on the server under a name. What is typed and not saved is a draft.
 
-Nothing a person typed is lost without a choice. Opening a saved spec replaces the text in the
-editor. When the editor holds text that is saved nowhere and differs from the spec to open,
-the dialog asks first, with three answers: "Keep editing" changes nothing; "Open, and keep my
-text as a draft" sets the text aside and opens the spec; "Open, and discard my text" opens it
-and drops the text. Closing the dialog is "Keep editing". Text that was set aside is kept in
-the browser's storage in a list for the document, under a key of its own, with its name and
-the time. The list is shown under the saved specs. The workbench never replaces or drops an
-entry: it leaves the list when a person opens it, which puts it back into the editor as unsaved
-text, or deletes it after a second press. Opening a draft over unsaved text asks the same
-question. Two tabs share the list, and each change is made to what storage holds at that
-moment, so neither tab overwrites what the other set aside.
+The draft rule: nothing a person typed is lost without a choice, and while the page is open
+no text depends on the browser's storage.
+
+One module, `drafts`, owns every draft. It is made once for the page, above the screens. For
+each document it holds the text in the editor, whether that text is stored, the texts set
+aside, and an open conflict with another tab, with both texts. The editor, the dialog of saved
+specs and the list of drafts read and write through it and keep no text of their own. So going
+to another screen or another document and coming back changes nothing: not the text, not an
+open conflict, not a text that could not be stored.
+
+The browser's storage is where the owner writes a draft down, so that a reload finds it. It is
+read once for a document, when the document is first opened, and after that the owner is the
+truth. The text of a document is stored under the document's hash. It is dropped once it is
+saved or equals the spec it was opened from. Removing a document leaves the saved specs as
+they are, and its stored text comes back when the same file is sent again.
+
+Opening a saved spec replaces the text in the editor. When the editor holds text that is saved
+nowhere and differs from the spec to open, the dialog asks first, with three answers: "Keep
+editing" changes nothing; "Open, and keep my text as a draft" sets the text aside and opens
+the spec; "Open, and discard my text" opens it and drops the text. Closing the dialog is "Keep
+editing". Text that was set aside is kept in a list for the document, stored under a key of
+its own, with its name and the time. The list is shown under the saved specs. The workbench
+never replaces or drops an entry: it leaves the list when a person opens it, which puts it
+back into the editor as unsaved text, or deletes it after a second press. Opening a draft over
+unsaved text asks the same question. Two tabs share the list, and each change is made to what
+storage holds at that moment, so neither tab overwrites what the other set aside. A draft that
+one tab deletes or opens leaves the list in the other tab at once.
 
 Two tabs can hold the same document, and storage has one place for its text. Each tab listens
-for the `storage` event. When another tab stores a text for the open document that differs from
-this tab's text, this tab stops writing and shows a bar with two buttons: "Load the other tab's
-text" and "Keep this text". The first takes the other text. The second stores this tab's text,
-and then the other tab is the one that is asked. Typing the same text in both ends the question
-too. When storage throws, because it is full or switched off, the editor says once for the page:
-"The browser cannot store unsaved text. It is kept only while this page stays open."
+for the `storage` event. When another tab stores a text for the open document that differs
+from this tab's text, this is a conflict, and this tab shows a bar with two buttons: "Load the
+other tab's text" and "Keep this text". Until the person chooses, both texts are kept and both
+are stored: the other tab's stays the document's text, and this tab's goes into the document's
+list under the tab's name, which the session's storage keeps over a reload. So a reload of
+either tab shows the same two texts and the same question. The first button takes the other
+text. The second stores this tab's text as the document's, and then the other tab is the one
+that is asked. Typing the same text in both ends the question too. A tab that is closed before
+the choice leaves its text in the list, as a draft like any other. With three tabs each one
+that holds a text of its own is asked, and all three texts are stored. A tab whose text
+another tab saves or drops writes its own down again.
+
+Storage can refuse: it is full, or the browser does not let the page use it. The text then
+stays in the owner while the page is open. The editor says so in one line, with the reason:
+"This text is not stored: the browser's storage is full. It stays here while this page is
+open, and the browser asks before the page is closed or loaded again." While any document has
+unsaved text that is not stored, the page asks through `beforeunload` before it is closed,
+loaded again or left. It asks nothing when everything is stored. The line goes once a later
+change is stored.
 
 The page view is one component that knows nothing about the workbench. It imports React and its
 own style sheet. It takes a page image, the page's size, the page's name, and a list of boxes
@@ -961,6 +1016,13 @@ border, which is how two readings of one value are told apart. A box can also be
 it is then no option of the page's list and takes no click. A picked region and the words it
 holds are drawn so. A pick that is a box of the list is that box, marked as chosen and named
 "Picked: …", so the list never holds one thing twice.
+
+The label of a box is shown while the pointer is over it or the keyboard is on it. The page
+view can be told where something is printed on the page, and every screen tells it the words.
+The label is measured and then put in the first place that lies on the page and covers nothing
+printed: above the box, below it, to its right, to its left, and then further above and below,
+up to four heights of the label away, which is past a line or two of text. When none is free it
+goes above the box, or below it at the top of the page.
 
 The boxes of a page are a listbox with one tab stop, and each box is an option named by its
 label. The listbox has the focus and points at the active box with `aria-activedescendant`.
@@ -1043,7 +1105,9 @@ otherwise, and with 2 for bad input: a spec that does not load, a file that is n
 (including one whose pages MuPDF cannot load whole), or reference data or rules that do not
 parse, such as a tolerance that is not a number or a `casefold` that is not true or false. A
 fault in Janus itself exits with 3. The error is printed as one line on stderr, never as a
-traceback. The text output gives one line per field: status, path,
+traceback. A spec error that has a place is printed the way a compiler prints one, with the
+file, the line and the column, each counted from 1: `spec.yaml:12:3: message`. An error at the
+end of the input names the last line that holds text. The text output gives one line per field: status, path,
 page, value, then the message and suggestions on the next lines.
 
 ## Performance
@@ -1056,9 +1120,10 @@ page, value, then the message and suggestions on the next lines.
 | Extract one spec, 100 pages, first spec  | ≤ 0.5 s           | 0.34 s                                                       |
 | Extract one spec, 100 pages, later specs | ≤ 100 ms          | 46 ms                                                        |
 | Extract one spec, 1–10 pages             | ≤ 200 ms          | 7–165 ms                                                     |
+| Pick a word, a page of 1,000 words       | ≤ 100 ms          | 16 ms on average; 58–64 ms for the slowest and the first     |
 
-`scripts/benchmark.py` measures these steps on a generated 100-page document and prints them
-beside the targets. `pytest -m benchmark` runs the same steps as tests that fail at twice the
+`scripts/benchmark.py` measures these steps on a generated 100-page document, and the pick on
+a generated page of 1,000 words in 50 rows, and prints them beside the targets. `pytest -m benchmark` runs the same steps as tests that fail at twice the
 target. The default suite deselects them, because wall-clock times on a shared CI runner or a
 busy laptop say little. The default suite guards against algorithmic regressions instead: it
 asserts that several extractions on one layer build its index once. Read time depends mostly on
