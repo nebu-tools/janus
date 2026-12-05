@@ -18,10 +18,15 @@ def count_pages(pdf: str) -> int:
     return janus_pdf.page_count(Path(pdf))
 
 
-def read_layer(pdf: str, cache: str, out: str) -> dict:
-    """Read the PDF and write its layer to `out`. Pages are kept in `cache` as they are read, so
-    a read that was stopped goes on from there."""
-    layer = janus_pdf.read(Path(pdf), janus_pdf.PyMuPDFParser(cache=cache))
+def read_layer(pdf: str, cache: str, out: str, engine: str = "pymupdf") -> dict:
+    """Read the PDF and write its layer to `out`. With PyMuPDF, pages are kept in `cache` as they
+    are read, so a read that was stopped goes on from there."""
+    parser = (
+        janus_pdf.PdfiumParser()
+        if engine in ("pdfium", "pypdfium2")
+        else janus_pdf.PyMuPDFParser(cache=cache)
+    )
+    layer = janus_pdf.read(Path(pdf), parser)
     path = Path(out)
     partial = path.with_suffix(".part")
     partial.write_text(layer.model_dump_json())

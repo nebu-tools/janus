@@ -35,6 +35,8 @@ export type RunIn = { readonly "documents": ReadonlyArray<string>, readonly "nam
 export const RunIn = Schema.StructWithRest(Schema.Struct({ "documents": Schema.Array(Schema.String.check(Schema.isPattern(new globalThis.RegExp("^[0-9a-f]{64}$", "u")).annotate({ "expected": "a string matching the RegExp ^[0-9a-f]{64}$" }))).annotate({ "title": "Documents" }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxLength(1000).annotate({ "expected": "a value with a length of at most 1000" })), "name": Schema.optionalKey(Schema.String.annotate({ "title": "Name", "description": "what the spec is called", "default": "" }).check(Schema.isMaxCodePoints(80).annotate({ "expected": "a string with at most 80 code points" }))), "spec": Schema.String.annotate({ "title": "Spec", "description": "the spec's YAML text" }).check(Schema.isMaxCodePoints(200000).annotate({ "expected": "a string with at most 200000 code points" })) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "title": "RunIn", "identifier": "RunIn" })
 export type RunDocument = { readonly "counts"?: { readonly [x: string]: number }, readonly "error"?: string | null, readonly "id": string, readonly "layer"?: string | null, readonly "name": string, readonly "rev"?: number, readonly "seconds"?: number | null, readonly "status"?: "waiting" | "running" | "done" | "failed" } & { readonly [x: string]: Schema.Json }
 export const RunDocument = Schema.StructWithRest(Schema.Struct({ "counts": Schema.optionalKey(Schema.Record(Schema.String, Schema.Int).annotate({ "title": "Counts", "default": {} })), "error": Schema.optionalKey(Schema.Union([Schema.String, Schema.Null]).annotate({ "title": "Error" })), "id": Schema.String.annotate({ "title": "Id" }), "layer": Schema.optionalKey(Schema.Union([Schema.String, Schema.Null]).annotate({ "title": "Layer" })), "name": Schema.String.annotate({ "title": "Name" }), "rev": Schema.optionalKey(Schema.Number.annotate({ "title": "Rev", "default": 0 }).check(Schema.isInt().annotate({ "expected": "an integer" }))), "seconds": Schema.optionalKey(Schema.Union([Schema.Finite, Schema.Null]).annotate({ "title": "Seconds" })), "status": Schema.optionalKey(Schema.Literals(["waiting", "running", "done", "failed"]).annotate({ "title": "Status", "default": "waiting" })) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "title": "RunDocument", "description": "One document of a run, and how far the run is with it.", "identifier": "RunDocument" })
+export type ReferenceIn = { readonly "document"?: string | null, readonly "reference"?: string | null, readonly "rules"?: string | null } & { readonly [x: string]: Schema.Json }
+export const ReferenceIn = Schema.StructWithRest(Schema.Struct({ "document": Schema.optionalKey(Schema.Union([Schema.String.check(Schema.isPattern(new globalThis.RegExp("^[0-9a-f]{64}$", "u")).annotate({ "expected": "a string matching the RegExp ^[0-9a-f]{64}$" })), Schema.Null]).annotate({ "title": "Document", "description": "when set, `reference` applies to this one document" })), "reference": Schema.optionalKey(Schema.Union([Schema.String.check(Schema.isMaxCodePoints(500000).annotate({ "expected": "a string with at most 500000 code points" })), Schema.Null]).annotate({ "title": "Reference" })), "rules": Schema.optionalKey(Schema.Union([Schema.String.check(Schema.isMaxCodePoints(100000).annotate({ "expected": "a string with at most 100000 code points" })), Schema.Null]).annotate({ "title": "Rules" })) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "title": "ReferenceIn", "description": "Reference data and/or comparison rules for a run, as YAML or JSON text.", "identifier": "ReferenceIn" })
 export type SpecRow = { readonly "hash": string, readonly "name": string, readonly "saved": string } & { readonly [x: string]: Schema.Json }
 export const SpecRow = Schema.StructWithRest(Schema.Struct({ "hash": Schema.String.annotate({ "title": "Hash" }), "name": Schema.String.annotate({ "title": "Name" }), "saved": Schema.String.annotate({ "title": "Saved" }) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "title": "SpecRow", "identifier": "SpecRow" })
 export type SpecOut = { readonly "name": string, readonly "text": string } & { readonly [x: string]: Schema.Json }
@@ -57,6 +59,8 @@ export type WordOut = { readonly "box": Box, readonly "text": string } & { reado
 export const WordOut = Schema.StructWithRest(Schema.Struct({ "box": Box, "text": Schema.String.annotate({ "title": "Text" }) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "title": "WordOut", "identifier": "WordOut" })
 export type Related = { readonly "box": Box, readonly "text": string, readonly "what": string } & { readonly [x: string]: Schema.Json }
 export const Related = Schema.StructWithRest(Schema.Struct({ "box": Box, "text": Schema.String.annotate({ "title": "Text" }), "what": Schema.String.annotate({ "title": "What" }) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "title": "Related", "description": "Text close to what was picked that a locator finds. Picking `box` selects it.", "identifier": "Related" })
+export type CheckOut = { readonly "actual"?: Schema.Json, readonly "boxes"?: ReadonlyArray<Box>, readonly "expected"?: Schema.Json, readonly "message"?: string, readonly "page"?: number | null, readonly "path": string, readonly "status": "match" | "mismatch" | "not_extracted" } & { readonly [x: string]: Schema.Json }
+export const CheckOut = Schema.StructWithRest(Schema.Struct({ "actual": Schema.optionalKey(Schema.Json.annotate({ "expected": "JSON value", "title": "Actual" })), "boxes": Schema.optionalKey(Schema.Array(Box).annotate({ "title": "Boxes", "default": [] })), "expected": Schema.optionalKey(Schema.Json.annotate({ "expected": "JSON value", "title": "Expected" })), "message": Schema.optionalKey(Schema.String.annotate({ "title": "Message", "default": "" })), "page": Schema.optionalKey(Schema.Union([Schema.Int, Schema.Null]).annotate({ "title": "Page" })), "path": Schema.String.annotate({ "title": "Path" }), "status": Schema.Literals(["match", "mismatch", "not_extracted"]).annotate({ "title": "Status" }) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "title": "CheckOut", "description": "One reference leaf compared with the extracted value at the same path.", "identifier": "CheckOut" })
 export type HTTPValidationError = { readonly "detail"?: ReadonlyArray<ValidationError> } & { readonly [x: string]: Schema.Json }
 export const HTTPValidationError = Schema.StructWithRest(Schema.Struct({ "detail": Schema.optionalKey(Schema.Array(ValidationError).annotate({ "title": "Detail" })) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "title": "HTTPValidationError", "identifier": "HTTPValidationError" })
 export type RunStarted = { readonly "problem"?: SpecProblem | null, readonly "run"?: RunRow | null } & { readonly [x: string]: Schema.Json }
@@ -69,12 +73,16 @@ export type PageLayout = { readonly "cells": ReadonlyArray<TableCell>, readonly 
 export const PageLayout = Schema.StructWithRest(Schema.Struct({ "cells": Schema.Array(TableCell).annotate({ "title": "Cells" }), "lines": Schema.Array(Line).annotate({ "title": "Lines" }), "page": Schema.Number.annotate({ "title": "Page" }).check(Schema.isInt().annotate({ "expected": "an integer" })), "tables": Schema.Array(Table).annotate({ "title": "Tables" }), "words": Schema.Array(WordOut).annotate({ "title": "Words" }) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "title": "PageLayout", "description": "What the layer holds for one page: the boxes the Inspect screen draws.", "identifier": "PageLayout" })
 export type Pick = { readonly "box": Box | null, readonly "boxes": ReadonlyArray<Box>, readonly "offers": ReadonlyArray<Offer>, readonly "page": number, readonly "related": ReadonlyArray<Related>, readonly "text": string } & { readonly [x: string]: Schema.Json }
 export const Pick = Schema.StructWithRest(Schema.Struct({ "box": Schema.Union([Box, Schema.Null]), "boxes": Schema.Array(Box).annotate({ "title": "Boxes" }), "offers": Schema.Array(Offer).annotate({ "title": "Offers" }), "page": Schema.Number.annotate({ "title": "Page" }).check(Schema.isInt().annotate({ "expected": "an integer" })), "related": Schema.Array(Related).annotate({ "title": "Related" }), "text": Schema.String.annotate({ "title": "Text" }) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "title": "Pick", "description": "What a box on a page holds. `box` is None, and there are no offers, when it holds no\nword. `boxes` has one box for each printed line of the text.", "identifier": "Pick" })
+export type DocumentChecks = { readonly "checks": ReadonlyArray<CheckOut>, readonly "counts": { readonly [x: string]: number }, readonly "has_reference": boolean, readonly "id": string, readonly "name": string, readonly "status": "waiting" | "running" | "done" | "failed" } & { readonly [x: string]: Schema.Json }
+export const DocumentChecks = Schema.StructWithRest(Schema.Struct({ "checks": Schema.Array(CheckOut).annotate({ "title": "Checks" }), "counts": Schema.Record(Schema.String, Schema.Int).annotate({ "title": "Counts" }).check(Schema.isPropertyNames(Schema.Literals(["match", "mismatch", "not_extracted"])).annotate({ "expected": "an object with property names matching the schema" })), "has_reference": Schema.Boolean.annotate({ "title": "Has Reference" }), "id": Schema.String.annotate({ "title": "Id" }), "name": Schema.String.annotate({ "title": "Name" }), "status": Schema.Literals(["waiting", "running", "done", "failed"]).annotate({ "title": "Status" }) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "title": "DocumentChecks", "description": "Comparison checks for one document of a run.", "identifier": "DocumentChecks" })
 export type ComparedCell = { readonly "a": FieldOut, readonly "b": FieldOut, readonly "change": "same" | "value" | "status" | "place", readonly "path": string } & { readonly [x: string]: Schema.Json }
 export const ComparedCell = Schema.StructWithRest(Schema.Struct({ "a": FieldOut, "b": FieldOut, "change": Schema.Literals(["same", "value", "status", "place"]).annotate({ "title": "Change" }), "path": Schema.String.annotate({ "title": "Path" }) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "title": "ComparedCell", "description": "One field of one document as two runs read it, and how the readings differ.\n\n`status` when the statuses differ; else `value` when the values do; else `place` when only\nthe page or a box does; else `same`.", "identifier": "ComparedCell" })
 export type ExtractOut = { readonly "fields"?: ReadonlyArray<FieldOut>, readonly "problem"?: SpecProblem | null } & { readonly [x: string]: Schema.Json }
 export const ExtractOut = Schema.StructWithRest(Schema.Struct({ "fields": Schema.optionalKey(Schema.Array(FieldOut).annotate({ "title": "Fields", "default": [] })), "problem": Schema.optionalKey(Schema.Union([SpecProblem, Schema.Null])) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "title": "ExtractOut", "description": "Either the spec did not load (`problem`) or every field has a result.", "identifier": "ExtractOut" })
 export type RunOut = { readonly "documents": ReadonlyArray<RunDocument>, readonly "fields": ReadonlyArray<string>, readonly "results": { readonly [x: string]: ReadonlyArray<FieldOut> }, readonly "run": RunRow, readonly "spec_text": string | null } & { readonly [x: string]: Schema.Json }
 export const RunOut = Schema.StructWithRest(Schema.Struct({ "documents": Schema.Array(RunDocument).annotate({ "title": "Documents" }), "fields": Schema.Array(Schema.String).annotate({ "title": "Fields" }), "results": Schema.Record(Schema.String, Schema.Array(FieldOut)).annotate({ "title": "Results" }), "run": RunRow, "spec_text": Schema.Union([Schema.String, Schema.Null]).annotate({ "title": "Spec Text" }) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "title": "RunOut", "description": "A run, and what changed in it after the `rev` the client named.\n\n`documents` are the documents that changed since then, in the run's order, and `results`\nwhat was read from those of them that are done, by the document's hash. A client that\nnames no `rev` gets every document and the spec's text. One that names the `rev` of its\nlast answer gets only what is new, and merges it by the documents' hashes.", "identifier": "RunOut" })
+export type RunReferenceOut = { readonly "counts": { readonly [x: string]: number }, readonly "documents": ReadonlyArray<DocumentChecks>, readonly "has_reference": boolean, readonly "rules_text": string } & { readonly [x: string]: Schema.Json }
+export const RunReferenceOut = Schema.StructWithRest(Schema.Struct({ "counts": Schema.Record(Schema.String, Schema.Int).annotate({ "title": "Counts" }).check(Schema.isPropertyNames(Schema.Literals(["match", "mismatch", "not_extracted"])).annotate({ "expected": "an object with property names matching the schema" })), "documents": Schema.Array(DocumentChecks).annotate({ "title": "Documents" }), "has_reference": Schema.Boolean.annotate({ "title": "Has Reference" }), "rules_text": Schema.String.annotate({ "title": "Rules Text" }) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "title": "RunReferenceOut", "description": "Reference data, rules and comparison checks for a run.", "identifier": "RunReferenceOut" })
 export type ComparedDocument = { readonly "cells": ReadonlyArray<ComparedCell>, readonly "id": string, readonly "name": string } & { readonly [x: string]: Schema.Json }
 export const ComparedDocument = Schema.StructWithRest(Schema.Struct({ "cells": Schema.Array(ComparedCell).annotate({ "title": "Cells" }), "id": Schema.String.annotate({ "title": "Id" }), "name": Schema.String.annotate({ "title": "Name" }) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "title": "ComparedDocument", "identifier": "ComparedDocument" })
 export type CompareOut = { readonly "a": RunRow, readonly "b": RunRow, readonly "counts": { readonly [x: string]: number }, readonly "documents": ReadonlyArray<ComparedDocument>, readonly "fields": ReadonlyArray<string>, readonly "left_out": ReadonlyArray<LeftOut>, readonly "only_a": ReadonlyArray<string>, readonly "only_b": ReadonlyArray<string> } & { readonly [x: string]: Schema.Json }
@@ -86,8 +94,8 @@ export type CompareRuns422 = HTTPValidationError
 export const CompareRuns422 = HTTPValidationError
 export type ListDocuments200 = ReadonlyArray<DocumentRow>
 export const ListDocuments200 = Schema.Array(DocumentRow).annotate({ "title": "Response List Documents" })
-export type AddDocumentParams = { readonly "name"?: string }
-export const AddDocumentParams = Schema.Struct({ "name": Schema.optionalKey(Schema.String.annotate({ "title": "Name", "default": "document.pdf" })) })
+export type AddDocumentParams = { readonly "name"?: string, readonly "engine"?: "pymupdf" | "pdfium" }
+export const AddDocumentParams = Schema.Struct({ "name": Schema.optionalKey(Schema.String.annotate({ "title": "Name", "default": "document.pdf" })), "engine": Schema.optionalKey(Schema.Literals(["pymupdf", "pdfium"]).annotate({ "title": "Engine", "default": "pymupdf" })) })
 export type AddDocument201 = DocumentRow
 export const AddDocument201 = DocumentRow
 export type AddDocument422 = HTTPValidationError
@@ -140,6 +148,30 @@ export type ExportRunParams = { readonly "format"?: "csv" | "json" }
 export const ExportRunParams = Schema.Struct({ "format": Schema.optionalKey(Schema.Literals(["csv", "json"]).annotate({ "title": "Format", "default": "csv" })) })
 export type ExportRun422 = HTTPValidationError
 export const ExportRun422 = HTTPValidationError
+export type GetRunReference200 = RunReferenceOut
+export const GetRunReference200 = RunReferenceOut
+export type GetRunReference422 = HTTPValidationError
+export const GetRunReference422 = HTTPValidationError
+export type SetRunReferenceRequestJson = ReferenceIn
+export const SetRunReferenceRequestJson = ReferenceIn
+export type SetRunReference200 = RunReferenceOut
+export const SetRunReference200 = RunReferenceOut
+export type SetRunReference422 = HTTPValidationError
+export const SetRunReference422 = HTTPValidationError
+export type DeleteRunReference422 = HTTPValidationError
+export const DeleteRunReference422 = HTTPValidationError
+export type ExportRunReferenceParams = { readonly "format"?: "csv" | "json" }
+export const ExportRunReferenceParams = Schema.Struct({ "format": Schema.optionalKey(Schema.Literals(["csv", "json"]).annotate({ "title": "Format", "default": "csv" })) })
+export type ExportRunReference422 = HTTPValidationError
+export const ExportRunReference422 = HTTPValidationError
+export type DeleteDocumentReference200 = RunReferenceOut
+export const DeleteDocumentReference200 = RunReferenceOut
+export type DeleteDocumentReference422 = HTTPValidationError
+export const DeleteDocumentReference422 = HTTPValidationError
+export type ResumeRun200 = RunRow
+export const ResumeRun200 = RunRow
+export type ResumeRun422 = HTTPValidationError
+export const ResumeRun422 = HTTPValidationError
 export type StopRun200 = RunRow
 export const StopRun200 = RunRow
 export type StopRun422 = HTTPValidationError
@@ -293,7 +325,7 @@ export const make = (
     }))
     ),
     "addDocument": (options: Parameters<JanusApi["addDocument"]>[0]) => HttpClientRequest.post("/api/documents").pipe(
-      HttpClientRequest.setUrlParams({ "name": options?.params?.["name"] as any }),
+      HttpClientRequest.setUrlParams({ "name": options?.params?.["name"] as any, "engine": options?.params?.["engine"] as any }),
       withResponse(options?.config)(HttpClientResponse.matchStatus({
       "2xx": decodeSuccess(AddDocument201),
       "422": decodeError("AddDocument422", AddDocument422),
@@ -403,6 +435,61 @@ export const make = (
       HttpClientRequest.setUrlParams({ "format": options?.params?.["format"] as any }),
       withResponse(options?.config)(HttpClientResponse.matchStatus({
       "422": decodeError("ExportRun422", ExportRun422),
+      orElse: unexpectedStatus
+    }))
+    ))
+  ),
+    "getRunReference": (run, options: Parameters<JanusApi["getRunReference"]>[1]) => __makePathRequest(HttpClientRequest.get, [run], () => "/api/runs/" + __encodePathParam(run) + "/reference").pipe(
+    Effect.flatMap((request) => request.pipe(
+      withResponse(options?.config)(HttpClientResponse.matchStatus({
+      "2xx": decodeSuccess(GetRunReference200),
+      "422": decodeError("GetRunReference422", GetRunReference422),
+      orElse: unexpectedStatus
+    }))
+    ))
+  ),
+    "setRunReference": (run, options: Parameters<JanusApi["setRunReference"]>[1]) => __makePathRequest(HttpClientRequest.put, [run], () => "/api/runs/" + __encodePathParam(run) + "/reference").pipe(
+    Effect.flatMap((request) => request.pipe(
+      HttpClientRequest.bodyJsonUnsafe(options.payload),
+      withResponse(options.config)(HttpClientResponse.matchStatus({
+      "2xx": decodeSuccess(SetRunReference200),
+      "422": decodeError("SetRunReference422", SetRunReference422),
+      orElse: unexpectedStatus
+    }))
+    ))
+  ),
+    "deleteRunReference": (run, options: Parameters<JanusApi["deleteRunReference"]>[1]) => __makePathRequest(HttpClientRequest.delete, [run], () => "/api/runs/" + __encodePathParam(run) + "/reference").pipe(
+    Effect.flatMap((request) => request.pipe(
+      withResponse(options?.config)(HttpClientResponse.matchStatus({
+      "422": decodeError("DeleteRunReference422", DeleteRunReference422),
+      "204": () => Effect.void,
+      orElse: unexpectedStatus
+    }))
+    ))
+  ),
+    "exportRunReference": (run, options: Parameters<JanusApi["exportRunReference"]>[1]) => __makePathRequest(HttpClientRequest.get, [run], () => "/api/runs/" + __encodePathParam(run) + "/reference/export").pipe(
+    Effect.flatMap((request) => request.pipe(
+      HttpClientRequest.setUrlParams({ "format": options?.params?.["format"] as any }),
+      withResponse(options?.config)(HttpClientResponse.matchStatus({
+      "422": decodeError("ExportRunReference422", ExportRunReference422),
+      orElse: unexpectedStatus
+    }))
+    ))
+  ),
+    "deleteDocumentReference": (run, document, options: Parameters<JanusApi["deleteDocumentReference"]>[2]) => __makePathRequest(HttpClientRequest.delete, [run, document], () => "/api/runs/" + __encodePathParam(run) + "/reference/" + __encodePathParam(document) + "").pipe(
+    Effect.flatMap((request) => request.pipe(
+      withResponse(options?.config)(HttpClientResponse.matchStatus({
+      "2xx": decodeSuccess(DeleteDocumentReference200),
+      "422": decodeError("DeleteDocumentReference422", DeleteDocumentReference422),
+      orElse: unexpectedStatus
+    }))
+    ))
+  ),
+    "resumeRun": (run, options: Parameters<JanusApi["resumeRun"]>[1]) => __makePathRequest(HttpClientRequest.post, [run], () => "/api/runs/" + __encodePathParam(run) + "/resume").pipe(
+    Effect.flatMap((request) => request.pipe(
+      withResponse(options?.config)(HttpClientResponse.matchStatus({
+      "2xx": decodeSuccess(ResumeRun200),
+      "422": decodeError("ResumeRun422", ResumeRun422),
       orElse: unexpectedStatus
     }))
     ))
@@ -563,6 +650,48 @@ readonly "deleteRun": {
 readonly "exportRun": {
     <Config extends OperationConfig | undefined = undefined>(run: string, options: { readonly params?: typeof ExportRunParams.Encoded | undefined; readonly config: Config }): Effect.Effect<WithOptionalResponse<void, Config>, HttpClientError.HttpClientError | SchemaError | JanusApiError<"ExportRun422", ExportRun422>>;
     <Config extends OperationConfig | undefined = undefined>(run: string, options: { readonly params?: typeof ExportRunParams.Encoded | undefined; readonly config?: Config | undefined } | undefined): Effect.Effect<WithOptionalResponse<void, Config | undefined>, HttpClientError.HttpClientError | SchemaError | JanusApiError<"ExportRun422", ExportRun422>>;
+  }
+  /**
+* Reference data, rules and `janus_pdf.compare` checks for the run.
+*/
+readonly "getRunReference": {
+    <Config extends OperationConfig | undefined = undefined>(run: string, options: { readonly config: Config }): Effect.Effect<WithOptionalResponse<GetRunReference200, Config>, HttpClientError.HttpClientError | SchemaError | JanusApiError<"GetRunReference422", GetRunReference422>>;
+    <Config extends OperationConfig | undefined = undefined>(run: string, options: { readonly config?: Config | undefined } | undefined): Effect.Effect<WithOptionalResponse<GetRunReference200, Config | undefined>, HttpClientError.HttpClientError | SchemaError | JanusApiError<"GetRunReference422", GetRunReference422>>;
+  }
+  /**
+* Upload or update reference data and/or rules for the run, and compare.
+*/
+readonly "setRunReference": {
+    <Config extends OperationConfig | undefined = undefined>(run: string, options: { readonly payload: typeof SetRunReferenceRequestJson.Encoded; readonly config: Config }): Effect.Effect<WithOptionalResponse<SetRunReference200, Config>, HttpClientError.HttpClientError | SchemaError | JanusApiError<"SetRunReference422", SetRunReference422>>;
+    <Config extends OperationConfig | undefined = undefined>(run: string, options: { readonly payload: typeof SetRunReferenceRequestJson.Encoded; readonly config?: Config | undefined }): Effect.Effect<WithOptionalResponse<SetRunReference200, Config | undefined>, HttpClientError.HttpClientError | SchemaError | JanusApiError<"SetRunReference422", SetRunReference422>>;
+  }
+  /**
+* Remove all reference data and rules kept for the run.
+*/
+readonly "deleteRunReference": {
+    <Config extends OperationConfig | undefined = undefined>(run: string, options: { readonly config: Config }): Effect.Effect<WithOptionalResponse<void, Config>, HttpClientError.HttpClientError | SchemaError | JanusApiError<"DeleteRunReference422", DeleteRunReference422>>;
+    <Config extends OperationConfig | undefined = undefined>(run: string, options: { readonly config?: Config | undefined } | undefined): Effect.Effect<WithOptionalResponse<void, Config | undefined>, HttpClientError.HttpClientError | SchemaError | JanusApiError<"DeleteRunReference422", DeleteRunReference422>>;
+  }
+  /**
+* Export the run's reference comparison checks as CSV or JSON.
+*/
+readonly "exportRunReference": {
+    <Config extends OperationConfig | undefined = undefined>(run: string, options: { readonly params?: typeof ExportRunReferenceParams.Encoded | undefined; readonly config: Config }): Effect.Effect<WithOptionalResponse<void, Config>, HttpClientError.HttpClientError | SchemaError | JanusApiError<"ExportRunReference422", ExportRunReference422>>;
+    <Config extends OperationConfig | undefined = undefined>(run: string, options: { readonly params?: typeof ExportRunReferenceParams.Encoded | undefined; readonly config?: Config | undefined } | undefined): Effect.Effect<WithOptionalResponse<void, Config | undefined>, HttpClientError.HttpClientError | SchemaError | JanusApiError<"ExportRunReference422", ExportRunReference422>>;
+  }
+  /**
+* Remove reference data for one document of the run.
+*/
+readonly "deleteDocumentReference": {
+    <Config extends OperationConfig | undefined = undefined>(run: string, document: string, options: { readonly config: Config }): Effect.Effect<WithOptionalResponse<DeleteDocumentReference200, Config>, HttpClientError.HttpClientError | SchemaError | JanusApiError<"DeleteDocumentReference422", DeleteDocumentReference422>>;
+    <Config extends OperationConfig | undefined = undefined>(run: string, document: string, options: { readonly config?: Config | undefined } | undefined): Effect.Effect<WithOptionalResponse<DeleteDocumentReference200, Config | undefined>, HttpClientError.HttpClientError | SchemaError | JanusApiError<"DeleteDocumentReference422", DeleteDocumentReference422>>;
+  }
+  /**
+* Continue a stopped run with the documents it has not read yet.
+*/
+readonly "resumeRun": {
+    <Config extends OperationConfig | undefined = undefined>(run: string, options: { readonly config: Config }): Effect.Effect<WithOptionalResponse<ResumeRun200, Config>, HttpClientError.HttpClientError | SchemaError | JanusApiError<"ResumeRun422", ResumeRun422>>;
+    <Config extends OperationConfig | undefined = undefined>(run: string, options: { readonly config?: Config | undefined } | undefined): Effect.Effect<WithOptionalResponse<ResumeRun200, Config | undefined>, HttpClientError.HttpClientError | SchemaError | JanusApiError<"ResumeRun422", ResumeRun422>>;
   }
   /**
 * Stop the run now. The document it is reading is given up and waits again. What it

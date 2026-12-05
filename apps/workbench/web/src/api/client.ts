@@ -6,7 +6,9 @@ import type {
   Inspection,
   PageLayout,
   Pick,
+  ReferenceIn,
   RunOut,
+  RunReferenceOut,
   RunRow,
   RunStarted,
   SpecOut,
@@ -15,9 +17,11 @@ import type {
 
 export type {
   Box,
+  CheckOut,
   ComparedCell,
   ComparedDocument,
   CompareOut,
+  DocumentChecks,
   DocumentRow,
   ExtractOut,
   FieldOut,
@@ -28,9 +32,11 @@ export type {
   PageLayout,
   PageSummary,
   Pick,
+  ReferenceIn,
   Related,
   RunDocument,
   RunOut,
+  RunReferenceOut,
   RunRow,
   RunStarted,
   SpecRow,
@@ -126,9 +132,9 @@ const spec = (name: string) => `/api/specs/${encodeURIComponent(name)}`;
 export const api = {
   documents: (signal?: AbortSignal) =>
     call<DocumentRow[]>("/api/documents", signal ? { signal } : {}),
-  addDocument: (file: File) =>
+  addDocument: (file: File, engine: "pymupdf" | "pdfium" = "pymupdf") =>
     call<DocumentRow>(
-      `/api/documents?name=${encodeURIComponent(file.name)}`,
+      `/api/documents?name=${encodeURIComponent(file.name)}${engine === "pymupdf" ? "" : `&engine=${engine}`}`,
       { method: "POST", headers: { "content-type": "application/pdf" }, body: file },
       UPLOAD_DEADLINE,
     ),
@@ -161,9 +167,20 @@ export const api = {
   run: (run: string, since: number, signal?: AbortSignal) =>
     call<RunOut>(`/api/runs/${run}?since=${since}`, signal ? { signal } : {}),
   stopRun: (run: string) => call<RunRow>(`/api/runs/${run}/stop`, { method: "POST" }),
+  resumeRun: (run: string) => call<RunRow>(`/api/runs/${run}/resume`, { method: "POST" }),
   deleteRun: (run: string) => call<void>(`/api/runs/${run}`, { method: "DELETE" }),
   exportRun: (run: string, format: "csv" | "json") =>
     call<Download>(`/api/runs/${run}/export?format=${format}`, {}, DEADLINE, download),
+  runReference: (run: string, signal?: AbortSignal) =>
+    call<RunReferenceOut>(`/api/runs/${run}/reference`, signal ? { signal } : {}),
+  setRunReference: (run: string, body: ReferenceIn) =>
+    call<RunReferenceOut>(`/api/runs/${run}/reference`, json("PUT", body)),
+  deleteRunReference: (run: string) =>
+    call<void>(`/api/runs/${run}/reference`, { method: "DELETE" }),
+  deleteDocumentReference: (run: string, document: string) =>
+    call<RunReferenceOut>(`/api/runs/${run}/reference/${document}`, { method: "DELETE" }),
+  exportRunReference: (run: string, format: "csv" | "json") =>
+    call<Download>(`/api/runs/${run}/reference/export?format=${format}`, {}, DEADLINE, download),
   compare: (a: string, b: string, signal?: AbortSignal) =>
     call<CompareOut>(`/api/compare/${a}/${b}`, signal ? { signal } : {}),
   specs: (signal?: AbortSignal) => call<SpecRow[]>("/api/specs", signal ? { signal } : {}),

@@ -134,7 +134,13 @@ function Shell() {
           ) : route.screen === "runs" ? (
             <Runs />
           ) : route.screen === "run" ? (
-            <Run key={route.run} run={route.run} document={route.document} field={route.field} />
+            <Run
+              key={route.run}
+              run={route.run}
+              view={route.view}
+              document={route.document}
+              field={route.field}
+            />
           ) : route.screen === "compare" ? (
             <Compare
               key={`${route.a}/${route.b}`}

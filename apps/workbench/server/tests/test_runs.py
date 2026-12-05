@@ -521,3 +521,57 @@ def test_documents_one_run_did_not_finish_are_left_out_with_the_reason(client, r
     out = client.get(f"/api/compare/{b}/{a}").json()
     assert [d["name"] for d in out["documents"]] == ["i.pdf"]
     assert out["left_out"] == [{"id": order, "name": "o.pdf", "why": "it is not in run A"}]
+
+
+def test_a_stopped_run_continues_from_where_it_stopped_without_reextracting_done_documents(
+    read, settings
+):
+    """Resuming a stopped run extracts only the remaining waiting documents and updates `rev`
+    so `?since=` sends only the newly finished ones."""
+    extracted: list[str] = []
+
+    class TrackingHeld(Held):
+        def run(self, fn, *args, deadline, cancel=None):
+            if fn is work.extract_fields:
+                extracted.append(args[0])
+            return super().run(fn, *args, deadline=deadline, cancel=cancel)
+
+    jobs = TrackingHeld()
+    with serve(settings, jobs=jobs) as client:
+        invoice = read(client, INVOICE, "invoice.pdf")
+        order = read(client, ORDER, "order.pdf")
+        jobs.slow = order["id"]
+        run = start(client, ONE, [invoice["id"], order["id"]])
+        assert jobs.entered.wait(30)
+        stopped = client.post(f"/api/runs/{run['id']}/stop")
+        assert stopped.status_code == 200
+        assert stopped.json()["status"] == "stopped"
+        assert stopped.json()["ended"] == 1
+
+        before = client.get(f"/api/runs/{run['id']}").json()
+        since = before["run"]["rev"]
+        assert [d["status"] for d in before["documents"]] == ["done", "waiting"]
+        count_before = len(extracted)
+
+        # Let the second document finish and resume the stopped run.
+        jobs.slow = None
+        resumed = client.post(f"/api/runs/{run['id']}/resume")
+        assert resumed.status_code == 200
+        assert resumed.json()["status"] in ("queued", "running", "done")
+
+        final = ended(client, run["id"])
+        assert final["run"]["status"] == "done"
+        assert final["run"]["ended"] == 2
+        assert [d["status"] for d in final["documents"]] == ["done", "done"]
+        # Only the waiting document was extracted on resume; the done one was not re-run.
+        assert len(extracted) == count_before + 1
+        assert order["id"] in extracted[-1]
+
+        # `?since=` returns only the newly finished document.
+        delta = client.get(f"/api/runs/{run['id']}?since={since}").json()
+        assert [d["id"] for d in delta["documents"]] == [order["id"]]
+        assert list(delta["results"]) == [order["id"]]
+
+        # Resuming an already-done run is a no-op.
+        again = client.post(f"/api/runs/{run['id']}/resume")
+        assert again.status_code == 200 and again.json()["status"] == "done"

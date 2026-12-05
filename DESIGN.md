@@ -60,6 +60,7 @@ apps/workbench/
       store.py                  documents, layers, specs and runs as files named by hash
       reading.py, jobs.py       reading in worker processes, with a deadline
       runs.py                   working through runs; comparing two; writing one out
+      reference.py              reference data and rules for a run, through `janus_pdf.compare`
       fields.py                 an extraction as the API gives it
       work.py                   what a worker process runs
       settings.py, cli.py       limits from the environment; janus-workbench serve | openapi
@@ -673,9 +674,9 @@ same PDF gives a layer with another id.
    `store.py` and `acquisition.py`, deletes `extraction/janus_path.py`, and changes imports.
    Kittum's document tests then run against Janus. Until it merges, Kittum pins the commit of
    this repository it was built against, so nothing on `main` has to serve it.
-3. Done: the workbench, on `janus-pdf`, with Documents, Inspect, the spec editor, click to
-   locate, runs, and the comparison of two runs. Checking a run against reference data is to
-   do; the command `janus compare` does it for one document.
+3. Done: the workbench, on `janus-pdf`, with Documents (PyMuPDF and PDFium), Inspect, the spec
+   editor, click to locate, runs (started from the editor or from Runs with a saved spec, and
+   resumed after a stop), reference data and rules comparison, and the comparison of two runs.
 
 ## The workbench
 
@@ -768,6 +769,7 @@ What a run keeps:
 | how far it is        | the run's status, and each document's: waiting, running, done, failed |
 | how long it took     | the extraction time of each document, and their sum               |
 | each field           | `runs/<run>/<document>.json`: path, status, value, printed text, message, page and boxes, for every field and every cell of a record |
+| reference data       | `runs/<run>/reference.json`: expected values by document hash and comparison rules, when set |
 
 A run is kept until a person removes it. Nothing expires and nothing is trimmed. Removing a
 run deletes its directory, and its spec's text when no name and no other run points to that
@@ -780,7 +782,9 @@ documents in order, one `janus_pdf.extract` each, in a worker process of its own
 deadline, `JANUS_RUN_DEADLINE` (120 seconds by default). A document that passes it fails alone.
 Each document's fields are written as it ends. A stop kills the worker: the document in hand
 is given up and is `waiting` again with the rest, and the run is `stopped`, within a second
-whatever the document. The stop is answered once the thread has left the run. A run that a
+whatever the document. The stop is answered once the thread has left the run. `POST /api/runs/{run}/resume`
+queues a stopped run again so it goes on with the documents it had not done, leaving already-finished
+documents untouched. A run that a
 stop of the server cut off is `queued` again at the next start and goes on with the documents
 it had not done. A document that was removed before its turn fails alone, and the run goes on.
 
@@ -807,6 +811,18 @@ A run is written out in two forms, both with the provenance of every value:
   `[page, x0, y0, x1, y1]`. A name, a printed text or a message that begins with `=`, `+`, `-`,
   `@`, a tab or a carriage return gets a leading apostrophe, so a spreadsheet does not read it
   as a formula. The file starts with a byte order mark and is UTF-8.
+
+#### Reference data for a run
+
+`PUT /api/runs/{run}/reference` takes YAML or JSON reference data (for one document, or for
+several documents keyed by document name or hash) and optional comparison rules (`tolerance`,
+`relative`, `casefold`), validates them strictly without echoing untrusted input, and keeps them
+in `runs/<run>/reference.json`. `GET /api/runs/{run}/reference` reconstructs each finished
+document's extraction from its stored fields and spec, runs `janus_pdf.compare`, and returns
+every check (`match`, `mismatch`, `not_extracted`, expected, actual, message, page and boxes)
+with summary counts. `DELETE /api/runs/{run}/reference` and
+`DELETE /api/runs/{run}/reference/{document}` clear reference data, and
+`GET /api/runs/{run}/reference/export` writes the checks out as CSV or JSON.
 
 #### Comparing two runs
 
@@ -891,11 +907,13 @@ cursor. An insert is undone like typing, and the preview runs on the new text.
 #### Runs and Compare
 
 "Run on documents" in the spec editor starts a run of the text in the editor, saved or not,
-over the documents chosen in its dialog. The open document is chosen to begin with.
+over the documents chosen in its dialog. The open document is chosen to begin with. "New run"
+on Runs opens the same dialog to start a run from a saved spec over chosen documents.
 
 Runs lists the runs, the last one started first: when it started, its spec by name and hash,
 its documents, its fields counted by status, its time and its state. A run that is going shows
-a bar with the documents read and can be stopped. A run is removed after a second press. Two
+a bar with the documents read and can be stopped. A stopped run with unread documents can be
+continued, picking up where it left off. A run is removed after a second press. Two
 runs are chosen with their checkboxes and compared; the earlier one is run A.
 
 A run opens as a table with a row for each document and a column for each field of the spec.
@@ -904,7 +922,10 @@ the name says what became of the document: read and in what time, reading, waiti
 not read because the run was stopped. The screen asks for what changed while the run is going,
 so progress goes on after a reload. A run that has ended is asked for once. A cell opens the document beside the table at the page and
 the box, and shows the field under the table as the spec editor does; a cell of a record opens
-from there. The spec's text as it was run can be unfolded. The run exports as CSV and as JSON,
+from there. The Reference view on a run uploads or pastes YAML/JSON reference data and optional
+rules, shows every check of `janus_pdf.compare` with summary counts and a filter for mismatches
+and missing paths, opens each check's anchor on the page, and exports checks as CSV or JSON.
+The spec's text as it was run can be unfolded. The run exports as CSV and as JSON,
 through a request whose failure is shown like any other.
 
 Compare shows two runs as one table of the documents and fields they share. A cell that is the
@@ -1084,12 +1105,9 @@ page has its place before its image loads and nothing moves when it does.
 
 ### To do
 
-- Reference data. Upload reference data and rules for a run, and show each check of
-  `janus_pdf.compare` with its anchor. The workbench compares two runs with each other; it does
-  not yet compare a run with data typed elsewhere.
-- Starting a run from the list of runs, with a saved spec. A run starts from the spec editor.
-- Going on with a stopped run. A stopped run stays stopped; the spec is run again.
-- Engines other than PyMuPDF. The workbench reads every document with it.
+- Optional engines (OCR through `ocrmypdf` and Docling). The workbench supports PyMuPDF and
+  PDFium, which are core dependencies of `janus-pdf`; Docling and `ocrmypdf` are optional extras
+  and are not bundled in the workbench.
 
 ## The CLI
 

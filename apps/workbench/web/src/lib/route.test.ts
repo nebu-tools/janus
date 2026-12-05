@@ -32,6 +32,13 @@ describe("routes", () => {
       document: D,
       field: "lines/0/qty",
     });
+    expect(parseRoute(`/runs/${A}`, `?view=reference&doc=${D}&field=total%2Famount`)).toEqual({
+      screen: "run",
+      run: A,
+      view: "reference",
+      document: D,
+      field: "total/amount",
+    });
     // Half a cell is no cell.
     expect(parseRoute(`/runs/${A}`, `?doc=${D}`)).toEqual({ screen: "run", run: A });
     expect(parseRoute(`/runs/${A}`, "?doc=nothing&field=total")).toEqual({ screen: "run", run: A });
@@ -57,6 +64,8 @@ describe("routes", () => {
       { screen: "runs" },
       { screen: "run", run: A },
       { screen: "run", run: A, document: D, field: "shipping/method" },
+      { screen: "run", run: A, view: "reference" },
+      { screen: "run", run: A, view: "reference", document: D, field: "total/amount" },
       { screen: "compare", a: A, b: B },
       { screen: "compare", a: A, b: B, changed: true },
       { screen: "compare", a: A, b: B, changed: true, document: D, field: "a b&c=d" },

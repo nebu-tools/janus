@@ -209,6 +209,24 @@ for (const theme of ["light", "dark"] as const) {
       await page.getByRole("button", { name: "Remove the run" }).click();
       await scan(page);
 
+      // Reference comparison view on a run: form and results with a check open.
+      await page.goto(`/runs/${a}?view=reference`);
+      await expect(page.getByTestId("reference-form")).toBeVisible();
+      await scan(page);
+      await page.request.put(`/api/runs/${a}/reference`, {
+        data: {
+          document: invoice,
+          reference: JSON.stringify({
+            number: "LC-2026-0318",
+            total: { amount: "391.25", currency: "GBP" },
+            missing_field: "x",
+          }),
+        },
+      });
+      await page.goto(`/runs/${a}?view=reference&doc=${invoice}&field=total%2Famount`);
+      await expect(page.getByRole("option", { name: /^Check total\/amount:/ })).toBeVisible();
+      await scan(page);
+
       // A comparison with a cell open and both readings on the page.
       await page.goto(`/compare/${a}/${b}?doc=${invoice}&field=date`);
       await expect(page.getByRole("option", { name: /^Run B, date/ })).toBeVisible();

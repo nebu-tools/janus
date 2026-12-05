@@ -6,8 +6,8 @@ export type Route =
   | { screen: "inspect"; document: string }
   | { screen: "spec"; document: string }
   | { screen: "runs" }
-  /** One run. `document` and `field` name the cell that is open. */
-  | { screen: "run"; run: string; document?: string; field?: string }
+  /** One run. `view` opens reference checks; `document` and `field` name the cell or check that is open. */
+  | { screen: "run"; run: string; view?: "reference"; document?: string; field?: string }
   /** Run `a` beside run `b`. `changed` shows only the cells that differ. */
   | {
       screen: "compare";
@@ -39,7 +39,8 @@ export function parseRoute(path: string, search = ""): Route {
   if (head === "runs" && rest.length === 0) {
     if ((first === undefined || first === "") && second === undefined) return { screen: "runs" };
     if (isHash(first) && (second === undefined || second === "")) {
-      return { screen: "run", run: first, ...cell(query) };
+      const view = query.get("view") === "reference" ? ({ view: "reference" } as const) : {};
+      return { screen: "run", run: first, ...view, ...cell(query) };
     }
   }
   if (head === "compare" && isHash(first) && isHash(second) && rest.length === 0) {
@@ -51,6 +52,7 @@ export function parseRoute(path: string, search = ""): Route {
 
 export function routePath(route: Route): string {
   const query = new URLSearchParams();
+  if (route.screen === "run" && route.view === "reference") query.set("view", "reference");
   if (route.screen === "compare" && route.changed) query.set("changed", "1");
   if ((route.screen === "run" || route.screen === "compare") && route.document && route.field) {
     query.set("doc", route.document);

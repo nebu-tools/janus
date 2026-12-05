@@ -40,6 +40,15 @@ class Reader:
         with self._lock:
             self._lock.notify_all()
 
+    def cancel(self, document: str) -> None:
+        """Stop an in-flight read of `document` and wait for its worker to exit."""
+        with self._lock:
+            cancel = self._running.get(document)
+            if cancel is not None:
+                cancel.set()
+            while document in self._running:
+                self._lock.wait()
+
     def remove(self, document: str) -> None:
         """Take the document out of the list and the queue. When it is being read, kill its
         worker process and wait until it is gone, then delete the files."""
@@ -95,8 +104,9 @@ class Reader:
             store.update(document, pages=pages)
             left = max(limit - (time.monotonic() - started), 0.0)
             cache, layer = str(store.page_cache(document)), str(store.layer_path(document))
+            engine = store.row(document).engine or "pymupdf"
             summary = self._jobs.run(
-                work.read_layer, pdf, cache, layer, deadline=left, cancel=cancel
+                work.read_layer, pdf, cache, layer, engine, deadline=left, cancel=cancel
             )
         except JobCancelled:
             return  # removed, or the server stops
