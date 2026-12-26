@@ -8,6 +8,10 @@ export default defineConfig({
   testDir: "e2e",
   timeout: 60_000,
   expect: { timeout: 15_000 },
+  // Each runner still runs one test at a time (`workers: 1`), while `fullyParallel`
+  // lets `--shard` distribute tests across runners instead of lumping large files
+  // like `failures.spec.ts` onto a single shard.
+  fullyParallel: true,
   workers: 1,
   reporter: process.env["CI"] ? [["list"], ["html", { open: "never" }]] : "list",
   globalSetup: "./e2e/stack.ts",
