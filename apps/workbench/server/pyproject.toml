@@ -15,7 +15,13 @@ dependencies = [
 janus-workbench = "janus_workbench.cli:main"
 
 [dependency-groups]
-dev = ["httpx2>=1.0", "pytest>=8.3", "ruff>=0.9", "ty>=0.0.1a0"]
+dev = [
+    "httpx2>=1.0",
+    "pytest>=8.3",
+    "pytest-xdist>=3.9.0",
+    "ruff>=0.9",
+    "ty>=0.0.1a0",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -49,3 +55,4 @@ unused-ignore-comment = "ignore"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-n auto"
