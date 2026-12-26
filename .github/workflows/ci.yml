@@ -86,9 +86,9 @@ jobs:
       - run: uv run pytest
 
   workbench-web:
-    name: Workbench client (format, lint, types, unit tests, build, Chromium on the real server)
+    name: Workbench client checks (format, lint, types, unit tests, build, API types)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: apps/workbench/web
@@ -111,5 +111,81 @@ jobs:
       - run: pnpm check
       - name: Generated API types match the server
         run: pnpm generate && git diff --exit-code -- src/api
-      - run: pnpm exec playwright install --with-deps chromium firefox
-      - run: pnpm e2e
+
+  workbench-e2e:
+    name: Workbench E2E (${{ matrix.browser }} ${{ matrix.shard }}/${{ matrix.total }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - browser: chromium
+            shard: 1
+            total: 3
+          - browser: chromium
+            shard: 2
+            total: 3
+          - browser: chromium
+            shard: 3
+            total: 3
+          - browser: firefox
+            shard: 1
+            total: 2
+          - browser: firefox
+            shard: 2
+            total: 2
+    defaults:
+      run:
+        working-directory: apps/workbench/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: apps/workbench/web/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: apps/workbench/web/pnpm-lock.yaml
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+        working-directory: apps/workbench/server
+      - run: pnpm install --frozen-lockfile
+      - name: Resolve Playwright version
+        id: playwright_version
+        run: echo "version=$(node -p "require('./node_modules/@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Restore Playwright browser
+        id: browser_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ matrix.browser }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright_version.outputs.version }}
+      - name: Install Playwright browser
+        if: steps.browser_cache.outputs.cache-hit != 'true'
+        run: |
+          if [ "${{ matrix.browser }}" = "chromium" ]; then
+            pnpm exec playwright install --only-shell chromium
+          else
+            pnpm exec playwright install firefox
+          fi
+      - name: Save Playwright browser
+        if: github.event_name == 'push' && matrix.shard == 1 && steps.browser_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.browser_cache.outputs.cache-primary-key }}
+      - name: Install missing browser system dependencies
+        run: |
+          if [ "${{ matrix.browser }}" = "chromium" ]; then
+            browser=$(find "$HOME/.cache/ms-playwright" -name chrome-headless-shell -type f -print -quit)
+          else
+            browser=$(find "$HOME/.cache/ms-playwright" -name firefox -type f -print -quit)
+          fi
+          test -n "$browser"
+          if ldd "$browser" | grep '=> not found'; then
+            pnpm exec playwright install-deps "${{ matrix.browser }}"
+          fi
+      - run: pnpm build && pnpm exec playwright test --project=${{ matrix.browser }} --shard=${{ matrix.shard }}/${{ matrix.total }}

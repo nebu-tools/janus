@@ -58,6 +58,9 @@ NOT_RUN: dict[tuple[str, str], NotRun] = {
         "It starts a server that runs until it is stopped. CI builds the client and runs the "
         "Playwright tests against the real server instead."
     ),
+    ("README.md", "# browser end-to-end tests"): NotRun(
+        "CI caches Chromium and Firefox separately and shards Playwright across parallel jobs."
+    ),
     ("examples/README.md", "uv run --project ../packages/janus python make_examples.py"): NotRun(
         "CI runs it and fails when a file it writes differs from the committed one.", in_ci=True
     ),

@@ -186,6 +186,14 @@ cd ../web
 pnpm install --frozen-lockfile
 pnpm check        # format, lint, types, unit tests, build
 pnpm generate && git diff --exit-code -- src/api   # the API types match the server
+```
+
+To run the browser end-to-end suite locally (CI caches each browser separately and shards Playwright
+across parallel jobs):
+
+```sh
+# browser end-to-end tests
+cd apps/workbench/web
 pnpm exec playwright install --with-deps chromium firefox
 pnpm e2e          # every screen in a browser, against the real server
 ```
